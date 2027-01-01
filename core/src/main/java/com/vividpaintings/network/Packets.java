@@ -7,6 +7,7 @@ import com.vividpaintings.image.Hash;
 import com.vividpaintings.image.ImageLimits;
 import com.vividpaintings.painting.Artwork;
 import com.vividpaintings.painting.GalleryEntry;
+import com.vividpaintings.painting.GallerySearch;
 import com.vividpaintings.painting.GridPos;
 import com.vividpaintings.painting.PaintingStyle;
 
@@ -21,9 +22,6 @@ public final class Packets {
     // The maximum number of bytes that are on their way without being confirmed,
     // this adapts the speed to the connection and keeps it responsive
     public static final int WINDOW = 1024 * 1024;
-
-    // The maximum length of a search text
-    public static final int MAX_QUERY = 64;
 
     // The maximum length of the name of an error
     private static final int MAX_ERROR = 64;
@@ -106,12 +104,11 @@ public final class Packets {
     /**
      * Requests one page of the gallery
      */
-    public record GalleryRequest(String query, boolean mine, int page) implements Packet {
+    public record GalleryRequest(GallerySearch search, int page) implements Packet {
         static final Schema<GalleryRequest> SCHEMA = Schema.<GalleryRequest>builder()
-                .require("query", Type.name(MAX_QUERY), GalleryRequest::query)
-                .require("mine", Type.bool(), GalleryRequest::mine)
+                .require("search", GallerySearch.SCHEMA, GalleryRequest::search)
                 .require("page", POSITIVE, GalleryRequest::page)
-                .build(v -> new GalleryRequest(v.next(), v.next(), v.next()));
+                .build(v -> new GalleryRequest(v.next(), v.next()));
     }
 
     /**
@@ -128,6 +125,31 @@ public final class Packets {
             SHOW,
             DELETE
         }
+    }
+
+    /**
+     * Changes the information about an entry of the gallery
+     * @param width  The suggested width in blocks
+     * @param height The suggested height in blocks
+     */
+    public record GalleryUpdate(UUID entry, String name, int width, int height, List<String> tags) implements Packet {
+        static final Schema<GalleryUpdate> SCHEMA = Schema.<GalleryUpdate>builder()
+                .require("entry", Type.uuid(), GalleryUpdate::entry)
+                .require("name", Type.name(GalleryEntry.MAX_NAME), GalleryUpdate::name)
+                .require("width", BLOCKS, GalleryUpdate::width)
+                .require("height", BLOCKS, GalleryUpdate::height)
+                .require("tags", Type.list(Type.name(GalleryEntry.MAX_TAG), GalleryEntry.MAX_TAGS), GalleryUpdate::tags)
+                .build(v -> new GalleryUpdate(v.next(), v.next(), v.next(), v.next(), v.next()));
+    }
+
+    /**
+     * Adds an entry of the gallery to the favorites of the player, or removes it
+     */
+    public record Favorite(UUID entry, boolean favorite) implements Packet {
+        static final Schema<Favorite> SCHEMA = Schema.<Favorite>builder()
+                .require("entry", Type.uuid(), Favorite::entry)
+                .require("favorite", Type.bool(), Favorite::favorite)
+                .build(v -> new Favorite(v.next(), v.next()));
     }
 
     /**
@@ -234,13 +256,18 @@ public final class Packets {
 
     /**
      * One page of the gallery
-     * @param moderator Whether the player can hide and show the images of others
+     * @param favorites The entries on this page that are favorites of the player
+     * @param tags      Tags of all pictures the player can see, the most common ones first
+     * @param moderator Whether the player can change, hide and show the images of others
      * @param canDelete Whether the player can delete the images of others
      */
-    public record GalleryPage(List<GalleryEntry> entries, int page, int pages, boolean canUpload, boolean moderator,
-                              boolean canDelete, ImageLimits limits) implements Packet {
+    public record GalleryPage(List<GalleryEntry> entries, List<UUID> favorites, List<String> tags, int page, int pages,
+                              boolean canUpload, boolean moderator, boolean canDelete, ImageLimits limits) implements Packet {
         // Entries on one page
         public static final int SIZE = 18;
+
+        // More tags would only be confusing, all others can still be found with the search text
+        public static final int MAX_TAGS = 200;
 
         private static final Schema<ImageLimits> LIMITS = Schema.<ImageLimits>builder()
                 .require("side", POSITIVE, ImageLimits::maxSide)
@@ -250,12 +277,14 @@ public final class Packets {
 
         static final Schema<GalleryPage> SCHEMA = Schema.<GalleryPage>builder()
                 .require("entries", Type.list(GalleryEntry.SCHEMA, SIZE), GalleryPage::entries)
+                .require("favorites", Type.list(Type.uuid(), SIZE), GalleryPage::favorites)
+                .require("tags", Type.list(Type.name(GalleryEntry.MAX_TAG), MAX_TAGS), GalleryPage::tags)
                 .require("page", POSITIVE, GalleryPage::page)
                 .require("pages", POSITIVE, GalleryPage::pages)
                 .require("canUpload", Type.bool(), GalleryPage::canUpload)
                 .require("moderator", Type.bool(), GalleryPage::moderator)
                 .require("canDelete", Type.bool(), GalleryPage::canDelete)
                 .require("limits", LIMITS, GalleryPage::limits)
-                .build(v -> new GalleryPage(v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next()));
+                .build(v -> new GalleryPage(v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next()));
     }
 }

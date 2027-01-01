@@ -1,34 +1,73 @@
-// `EntryMenu.java`: Shows one picture of the gallery, its owner can hide or delete it here
+// `EntryMenu.java`: Shows one picture of the gallery and everything that can be done with it
 package com.vividpaintings.client.gui;
 
 import com.vividpaintings.client.ClientPainting;
+import com.vividpaintings.client.MuteList;
 import com.vividpaintings.client.PaintingClient;
 import com.vividpaintings.network.Packets;
 import com.vividpaintings.painting.GalleryEntry;
 
 public class EntryMenu extends Menu {
+    // Space between two buttons
+    private static final int GAP = 4;
+
     private final GalleryEntry entry;
     private final boolean moderator;
     private final boolean canDelete;
+    private boolean favorite;
     private boolean confirmDelete;
 
-    public EntryMenu(ClientPainting painting, GalleryEntry entry, boolean moderator, boolean canDelete) {
+    /**
+     * Constructor
+     * @param moderator Whether the player can change the pictures of others
+     * @param canDelete Whether the player can delete the pictures of others
+     */
+    public EntryMenu(ClientPainting painting, GalleryEntry entry, boolean favorite, boolean moderator, boolean canDelete) {
         super(Text.literal(entry.name()), painting);
         this.entry = entry;
+        this.favorite = favorite;
         this.moderator = moderator;
         this.canDelete = canDelete;
     }
 
     @Override
     protected void build() {
-        int y = height - 26;
+        int total = Math.min(width - 20, 412);
+        int left = (width - total) / 2;
+        int buttonWidth = (total - 3 * GAP) / 4;
+        int second = left + buttonWidth + GAP;
+        int third = second + buttonWidth + GAP;
+        int fourth = third + buttonWidth + GAP;
         boolean own = entry.owner().equals(PaintingClient.platform().playerId());
-        host.button(width / 2 - 206, y, 100, Text.of("use"), () -> use(entry));
-        host.button(width / 2 - 102, y, 100, Text.of(entry.hidden() ? "make_public" : "make_hidden"),
+
+        // 1. What most players need
+        int y = height - 50;
+        host.button(left, y, buttonWidth, Text.of("use"), () -> use(entry));
+        host.button(second, y, buttonWidth, Text.of(favorite ? "remove_favorite" : "add_favorite"), () -> {
+            favorite = !favorite;
+            PaintingClient.send(new Packets.Favorite(entry.id(), favorite));
+            host.rebuild();
+        });
+        MuteList list = MuteList.get();
+        boolean imageMuted = list.hasImage(entry.artwork());
+        host.button(third, y, buttonWidth, Text.of(imageMuted ? "unmute_image" : "mute_image"), () -> {
+            list.setImage(entry.artwork().hash(), entry.name(), !imageMuted);
+            host.rebuild();
+        }).setHint(Text.of("mute_image_hint"));
+        boolean uploaderMuted = list.hasUploader(entry.owner());
+        host.button(fourth, y, buttonWidth, Text.of(uploaderMuted ? "unmute_uploader" : "mute_uploader"), () -> {
+            list.setUploader(entry.owner(), entry.ownerName(), !uploaderMuted);
+            host.rebuild();
+        }).setHint(Text.of("mute_uploader_hint", entry.ownerName())).setEnabled(!own || uploaderMuted);
+
+        // 2. Only for the uploader and moderators
+        y = height - 26;
+        host.button(left, y, buttonWidth, Text.of("edit_info"), () -> open(new EntryEditMenu(this, painting, entry))).setEnabled(own || moderator);
+        host.button(second, y, buttonWidth, Text.of(entry.hidden() ? "make_public" : "make_hidden"),
                 () -> edit(entry.hidden() ? Packets.GalleryEdit.Action.SHOW : Packets.GalleryEdit.Action.HIDE)).setEnabled(own || moderator);
 
         // Deleting can not be undone, so it takes two clicks
-        host.button(width / 2 + 2, y, 100, confirmDelete ? Text.of("delete_confirm").colored(Text.RED) : Text.of("delete"), () -> {
+        host.button(third, y, buttonWidth, confirmDelete ? Text.of("delete_confirm").colored(Text.RED) : Text.of("delete"), () -> {
             if (confirmDelete) {
                 edit(Packets.GalleryEdit.Action.DELETE);
             } else {
@@ -36,7 +75,7 @@ public class EntryMenu extends Menu {
                 host.rebuild();
             }
         }).setEnabled(own || canDelete);
-        host.button(width / 2 + 106, y, 100, Text.of("back"), this::close);
+        host.button(fourth, y, buttonWidth, Text.of("back"), this::close);
     }
 
     private void edit(Packets.GalleryEdit.Action action) {
@@ -48,9 +87,12 @@ public class EntryMenu extends Menu {
     public void draw(Canvas canvas, int mouseX, int mouseY) {
         canvas.centeredText(title(), width / 2, 8, Text.WHITE);
         canvas.centeredText(Text.of("details", entry.ownerName(), entry.artwork().width(), entry.artwork().height()), width / 2, 20, Text.GRAY);
-        ImageView.draw(canvas, entry.artwork(), 20, 36, width - 40, height - 82);
+        if (!entry.tags().isEmpty()) {
+            canvas.centeredText(Text.of("tags", String.join(", ", entry.tags())), width / 2, 32, Text.GRAY);
+        }
+        ImageView.drawEntry(canvas, entry, 20, 46, width - 40, height - 116);
         if (confirmDelete) {
-            canvas.centeredText(Text.of("delete_warning"), width / 2, height - 40, Text.RED);
+            canvas.centeredText(Text.of("delete_warning"), width / 2, height - 64, Text.RED);
         }
     }
 }

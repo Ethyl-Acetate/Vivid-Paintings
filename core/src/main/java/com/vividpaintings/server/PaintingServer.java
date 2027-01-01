@@ -7,8 +7,8 @@ import com.vividpaintings.data.Names;
 import com.vividpaintings.network.Packet;
 import com.vividpaintings.network.Packets;
 import com.vividpaintings.network.Protocol;
-import com.vividpaintings.painting.Artwork;
 import com.vividpaintings.painting.GalleryEntry;
+import com.vividpaintings.painting.GallerySearch;
 import com.vividpaintings.painting.PaintingData;
 import com.vividpaintings.painting.PaintingShape;
 import com.vividpaintings.painting.PaintingState;
@@ -35,6 +35,7 @@ public final class PaintingServer {
     private final ServerPlatform platform;
     private final ImageStore store;
     private final Gallery gallery;
+    private final PlayerLists lists;
     private final UploadManager uploads;
     private final DownloadManager downloads;
     private final Map<UUID, Session> sessions = new HashMap<>();
@@ -59,6 +60,7 @@ public final class PaintingServer {
         Path galleryFile = platform.directory().resolve("gallery.json");
         boolean exists = Files.exists(galleryFile);
         this.gallery = new Gallery(galleryFile, store.disk());
+        this.lists = new PlayerLists(platform.directory().resolve("players"), store.disk());
         this.uploads = new UploadManager(this, platform, store, gallery);
         this.downloads = new DownloadManager(this, store, gallery);
         // Nothing can be cleaned up without a list of what is needed
@@ -186,6 +188,18 @@ public final class PaintingServer {
             } else {
                 user.showError("too_fast");
             }
+        } else if (packet instanceof Packets.GalleryUpdate p) {
+            if (limiter.allows(RateLimiter.Kind.EDIT_GALLERY)) {
+                updateEntry(user, p);
+            } else {
+                user.showError("too_fast");
+            }
+        } else if (packet instanceof Packets.Favorite p) {
+            if (limiter.allows(RateLimiter.Kind.FAVORITE)) {
+                setFavorite(user, p);
+            } else {
+                user.showError("too_fast");
+            }
         } else if (packet instanceof Packets.UploadStart p) {
             if (limiter.allows(RateLimiter.Kind.UPLOAD)) {
                 uploads.start(user, p);
@@ -270,12 +284,16 @@ public final class PaintingServer {
      * A helper function to send one page of the gallery
      */
     private void sendPage(User user, Packets.GalleryRequest request) {
-        List<GalleryEntry> found = gallery.search(user.id(), isModerator(user), request.mine(), request.query());
+        boolean moderator = isModerator(user);
+        List<UUID> favorites = lists.favorites(user.id());
+        List<UUID> listed = request.search().tab() == GallerySearch.Tab.RECENT ? lists.recent(user.id()) : favorites;
+        List<GalleryEntry> found = gallery.search(user.id(), moderator, request.search(), listed);
         int size = Packets.GalleryPage.SIZE;
         int pages = Math.max(1, (found.size() + size - 1) / size);
         int page = Math.clamp(request.page(), 0, pages - 1);
         List<GalleryEntry> entries = found.subList(page * size, Math.min(found.size(), (page + 1) * size));
-        user.send(Protocol.encode(new Packets.GalleryPage(entries, page, pages, canUpload(user), isModerator(user),
+        user.send(Protocol.encode(new Packets.GalleryPage(entries, entries.stream().map(GalleryEntry::id).filter(favorites::contains).toList(),
+                gallery.tags(user.id(), moderator, Packets.GalleryPage.MAX_TAGS), page, pages, canUpload(user), moderator,
                 user.hasPermission(Permission.DELETE_OTHERS), Config.server().limits())));
     }
 
@@ -316,6 +334,48 @@ public final class PaintingServer {
     }
 
     /**
+     * A helper function to change the information about a gallery entry
+     */
+    private void updateEntry(User user, Packets.GalleryUpdate update) {
+        GalleryEntry entry = gallery.get(update.entry());
+        if (entry == null) return;
+
+        if (!entry.owner().equals(user.id()) && !isModerator(user)) {
+            VividPaintings.LOGGER.warn("{} tried to change picture {} without permission", nameOf(user), entry.id());
+            return;
+        }
+        if (gallery.isLocked()) {
+            user.showError("gallery_damaged");
+            return;
+        }
+
+        GalleryEntry changed = entry.withInfo(update.name(), update.width(), update.height(), update.tags());
+        if (changed.equals(entry)) return;
+        gallery.put(changed);
+        VividPaintings.LOGGER.info("{} changed picture '{}' of {}, its name is '{}' now", nameOf(user), entry.name(), entry.ownerName(), changed.name());
+    }
+
+    /**
+     * A helper function to add a gallery entry to the favorites of a player or to remove it
+     */
+    private void setFavorite(User user, Packets.Favorite change) {
+        if (!change.favorite()) {
+            lists.removeFavorite(user.id(), change.entry());
+            return;
+        }
+
+        GalleryEntry entry = gallery.get(change.entry());
+        if (entry == null || !canUse(user, entry)) return;
+        // Make space first. If the gallery is damaged, missing entries could come back after it is repaired
+        if (!gallery.isLocked()) {
+            lists.forgetMissing(user.id(), id -> gallery.get(id) != null);
+        }
+        if (!lists.addFavorite(user.id(), entry.id())) {
+            user.showError("too_many_favorites");
+        }
+    }
+
+    /**
      * A helper function to change the image or the look of a painting on the wall
      * <br>The player always gets an answer with the result, as it can be different from what they wanted
      */
@@ -350,16 +410,19 @@ public final class PaintingServer {
         }
 
         // 3. Find a place for the new look, without any search if the player chose the exact position
-        Artwork artwork = entry != null ? entry.artwork() : previous.artwork();
+        PaintingState pictured = entry != null ? previous.withData(previous.data().withPicture(entry)) : previous;
         int maxSteps = Config.server().maxAvoidBlocks * PaintingStyle.STEPS;
-        PaintingState wanted = previous.withData(previous.data().withArtwork(artwork).withStyle(edit.style()));
+        PaintingState wanted = previous.withData(pictured.data().withStyle(edit.style()));
         String error = place(painting, wanted, (int) offsetX, (int) offsetY, edit.exact() ? 0 : maxSteps, true);
         if (error != null) {
             user.showError(error);
             // At least show the new image in the old size, this can also fail as it can have another shape
             if (entry != null) {
-                place(painting, previous.withArtwork(artwork), previous.style().offsetX(), previous.style().offsetY(), maxSteps, true);
+                place(painting, pictured, previous.style().offsetX(), previous.style().offsetY(), maxSteps, true);
             }
+        }
+        if (entry != null && painting.state().artwork().equals(entry.artwork())) {
+            lists.use(user.id(), entry.id());
         }
         answer(user, edit, painting);
     }

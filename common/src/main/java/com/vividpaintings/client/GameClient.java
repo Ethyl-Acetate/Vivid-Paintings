@@ -12,6 +12,7 @@ import com.vividpaintings.client.tile.PageTexture;
 import com.vividpaintings.entity.PaintingEntity;
 import com.vividpaintings.network.Network;
 import com.vividpaintings.painting.PaintingStyle;
+import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.client.player.LocalPlayer;
@@ -19,6 +20,7 @@ import net.minecraft.client.renderer.RenderType;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Block;
@@ -29,15 +31,23 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Vector3d;
+import org.lwjgl.glfw.GLFW;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
 
 public final class GameClient implements ClientPlatform {
+    // Opens the list of muted images. Unlike a right click, this also works for paintings of others, in protected areas and from far away
+    public static final KeyMapping MUTE_KEY = new KeyMapping("key.vividpaintings.mute", GLFW.GLFW_KEY_I, "key.categories.vividpaintings");
+
+    // How far away a painting can be to mute it, in blocks
+    private static final double MUTE_DISTANCE = 128;
+
     private final Minecraft minecraft = Minecraft.getInstance();
 
     /**
@@ -139,6 +149,41 @@ public final class GameClient implements ClientPlatform {
     @Override
     public String translate(Text text) {
         return GameCanvas.translate(text).getString();
+    }
+
+    /**
+     * Has to be called 20 times per second, checks our key
+     */
+    public static void tick() {
+        Minecraft minecraft = Minecraft.getInstance();
+        while (MUTE_KEY.consumeClick()) {
+            if (minecraft.player != null && minecraft.screen == null) {
+                PaintingClient.openMuteMenu(lookedAt(minecraft));
+            }
+        }
+    }
+
+    /**
+     * A helper function to find the painting the player looks at, from any distance that makes sense
+     * @return the painting if found, null if not
+     */
+    private static PaintingEntity lookedAt(Minecraft minecraft) {
+        Vec3 eye = minecraft.player.getEyePosition();
+        Vec3 end = eye.add(minecraft.player.getLookAngle().scale(MUTE_DISTANCE));
+        // Paintings behind a wall are not visible
+        double nearest = minecraft.player.pick(MUTE_DISTANCE, 1, false).getLocation().distanceToSqr(eye);
+        PaintingEntity found = null;
+        // Big paintings can start far away from the crosshair, so just check all of them
+        for (Entity entity : minecraft.level.entitiesForRendering()) {
+            if (!(entity instanceof PaintingEntity painting)) continue;
+
+            Optional<Vec3> hit = painting.getBoundingBox().clip(eye, end);
+            if (hit.isPresent() && hit.get().distanceToSqr(eye) < nearest) {
+                nearest = hit.get().distanceToSqr(eye);
+                found = painting;
+            }
+        }
+        return found;
     }
 
     /**

@@ -17,6 +17,7 @@ public final class Config {
     private static final int MAX_AVOID_BLOCKS = 8;
 
     private static Config instance = new Config();
+    private static Path directory; // Null in unit tests
 
     public Server server = new Server();
     public Client client = new Client();
@@ -67,9 +68,19 @@ public final class Config {
     }
 
     /**
+     * Get the path of another file with settings
+     * @param name Added to the name of this mod
+     * @return     the path, null if nothing can be saved because the game is not running
+     */
+    public static Path file(String name) {
+        return directory == null ? null : directory.resolve(VividPaintings.MOD_ID + "_" + name + ".json");
+    }
+
+    /**
      * Load the settings, missing ones are added to the file
      */
     static void load(Path path) {
+        directory = path.getParent();
         try {
             if (Files.exists(path)) {
                 Config loaded = GSON.fromJson(Files.readString(path), Config.class);

@@ -53,6 +53,13 @@ public record ImageFile(byte[] data, ImageInfo info) {
         return new ImageFile(file, content.info);
     }
 
+    /**
+     * Check whether the image already lost some details when it was compressed, such as almost every photo
+     */
+    public boolean isLossy() {
+        return info.format() == ImageFormat.JPEG || info.format() == ImageFormat.WEBP && !WebpFile.isLossless(data);
+    }
+
     private static Content analyze(byte[] file) throws IOException {
         ImageFormat format = ImageFormat.detect(file);
         if (format == null) throw new IOException("Unknown image format");

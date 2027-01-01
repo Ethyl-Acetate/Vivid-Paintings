@@ -7,6 +7,7 @@ import com.vividpaintings.data.Tree;
 import com.vividpaintings.image.Hash;
 import org.junit.jupiter.api.Test;
 
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.Set;
@@ -23,7 +24,8 @@ class PaintingDataTest {
     private static final PaintingStyle STYLE = PaintingStyle.DEFAULT.withSize(3, 2).withOffset(5, -3).withGlow(PaintingStyle.Glow.IMAGE);
 
     private static final PaintingData PLACED = PaintingData.DEFAULT.withUpgrade(PaintingData.Upgrade.GLOWING)
-            .withArtwork(IMAGE).withStyle(STYLE).withOwner(new UUID(1, 2), "Alice\n");
+            .withPicture(new GalleryEntry(new UUID(7, 8), IMAGE, "name", new UUID(5, 6), "Carol", false, 1, 1, Collections.emptyList(), 0, 1, 0))
+            .withStyle(STYLE).withOwner(new UUID(1, 2), "Alice\n");
 
     /**
      * There must be no way to let a painting glow without the upgrade
@@ -56,6 +58,9 @@ class PaintingDataTest {
         assertEquals(IMAGE, full.artwork());
         assertEquals(STYLE.withOffset(0, 0), full.style());
         assertEquals(PLACED.upgrades(), full.upgrades());
+        // Otherwise the image could not be muted after it was broken and placed again
+        assertEquals(new UUID(5, 6), full.uploader());
+        assertEquals("Carol", full.uploaderName());
 
         PaintingData broken = PLACED.asItem(false);
         assertEquals(PaintingData.DEFAULT.withUpgrade(PaintingData.Upgrade.GLOWING), broken);
@@ -75,6 +80,9 @@ class PaintingDataTest {
         assertEquals(STYLE.withOffset(1, 2), copy.style());
         assertEquals(target.upgrades(), copy.upgrades());
         assertEquals("Bob", copy.ownerName());
+        assertEquals("Carol", copy.uploaderName());
+        // Nobody knows who uploaded an image that was set without the gallery
+        assertEquals(PaintingData.NOBODY, copy.withArtwork(Artwork.BLANK).uploader());
         assertEquals("Alice", PLACED.ownerName());
     }
 

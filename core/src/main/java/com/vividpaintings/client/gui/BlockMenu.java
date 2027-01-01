@@ -4,6 +4,7 @@ package com.vividpaintings.client.gui;
 import com.vividpaintings.client.ClientPlatform;
 import com.vividpaintings.client.PaintingClient;
 import com.vividpaintings.network.Packets;
+import com.vividpaintings.painting.GallerySearch;
 import com.vividpaintings.painting.PaintingStyle;
 
 import java.util.ArrayList;
@@ -80,7 +81,7 @@ public class BlockMenu extends Menu {
     @Override
     protected void build() {
         // 1. The search box
-        host.textBox(StyleMenu.MARGIN + 1, 21, StyleMenu.INNER - 2, 18, Text.of("search_block"), Packets.MAX_QUERY, query, value -> {
+        host.textBox(StyleMenu.MARGIN + 1, 21, StyleMenu.INNER - 2, 18, Text.of("search_block"), GallerySearch.MAX_QUERY, query, value -> {
             query = value;
             searchTimer = SEARCH_DELAY;
         });

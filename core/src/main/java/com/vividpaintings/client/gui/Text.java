@@ -17,10 +17,13 @@ public record Text(String value, boolean translated, List<Object> arguments, int
     public static final int GRAY = 0xFFAAAAAA;
     public static final int RED = 0xFFFF6060;
 
+    // For everything that worked
+    public static final int GREEN = 0xFF60D060;
+
     /**
      * Create a text of our menus
      */
-    static Text of(String key, Object... arguments) {
+    public static Text of(String key, Object... arguments) {
         return new Text(VividPaintings.MOD_ID + ".gui." + key, true, List.of(arguments), WHITE);
     }
 

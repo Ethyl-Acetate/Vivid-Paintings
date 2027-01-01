@@ -9,6 +9,7 @@ import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Random;
 import javax.imageio.ImageIO;
 
@@ -88,6 +89,63 @@ class ImageTest {
         assertEquals(0x80FF0000, PixelBuffer.average(0xFFFF0000, 0x0000FF00, 0xFFFF0000, 0x0000FF00));
         assertEquals(0xFF808080, PixelBuffer.average(0xFF000000, 0xFFFFFFFF, 0xFF000000, 0xFFFFFFFF));
         assertEquals(0xFFFFFFFF, PixelBuffer.average(-1, -1, -1, -1));
+    }
+
+    /**
+     * Every pixel has to have the same influence on the result
+     */
+    @Test
+    void scalingKeepsTheAverage() {
+        // 1. A whole number of pixels is the same as halving the size
+        PixelBuffer image = noise(64, 32, true);
+        assertArrayEquals(image.half().pixels(), image.scaled(32, 16).pixels());
+        PixelBuffer opaque = noise(100, 70, false);
+        assertArrayEquals(opaque.pixels(), opaque.scaled(100, 70).pixels());
+
+        // 2. Any other size, the average of all pixels stays the same
+        for (int[] size : new int[][]{{99, 69}, {37, 23}, {1, 1}, {100, 3}}) {
+            PixelBuffer scaled = opaque.scaled(size[0], size[1]);
+            assertEquals(size[0], scaled.width());
+            assertEquals(size[1], scaled.height());
+            assertFalse(scaled.hasAlpha());
+            assertEquals(averageGreen(opaque), averageGreen(scaled), 1);
+        }
+
+        // 3. Invisible pixels do not change the color of visible ones
+        PixelBuffer mixed = new PixelBuffer(3, 1, new int[]{0xFF204060, 0x00FFFFFF, 0x00FF0000});
+        assertEquals(0x55204060, mixed.scaled(1, 1).pixels()[0]);
+    }
+
+    /**
+     * Helper to calculate the average of a color channel
+     */
+    private static double averageGreen(PixelBuffer image) {
+        return Arrays.stream(image.pixels()).mapToDouble(color -> color >> 8 & 255).average().orElseThrow();
+    }
+
+    /**
+     * The server has to accept the JPEG, and a lower quality has to make it smaller
+     */
+    @Test
+    void jpegCanBeCompressed() throws Exception {
+        int[] pixels = new int[300 * 200];
+        for (int i = 0; i < pixels.length; i++) {
+            // Smooth colors like in a photo
+            pixels[i] = 0xFF000000 | (i % 300 * 255 / 300) << 16 | (i / 300 * 255 / 200) << 8 | 0x40;
+        }
+        PixelBuffer image = new PixelBuffer(300, 200, pixels);
+        int previous = Integer.MAX_VALUE;
+        for (int quality : new int[]{100, 95, 60, 10}) {
+            byte[] file = ImageFile.clean(ImageCodec.encodeJpeg(image, quality)).data();
+            assertTrue(file.length < previous);
+            previous = file.length;
+            ImageFile checked = ImageFile.check(file);
+            assertTrue(checked.isLossy());
+            PixelBuffer decoded = ImageCodec.decode(checked);
+            assertEquals(300, decoded.width());
+            assertEquals(averageGreen(image), averageGreen(decoded), 3);
+        }
+        assertFalse(ImageFile.check(ImageCodec.encodePng(image)).isLossy());
     }
 
     @Test

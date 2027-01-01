@@ -3,9 +3,11 @@ package com.vividpaintings.selftest;
 
 import com.mojang.authlib.GameProfile;
 import com.vividpaintings.Content;
+import com.vividpaintings.client.Compression;
+import com.vividpaintings.client.ImageSource;
 import com.vividpaintings.client.PaintingClient;
+import com.vividpaintings.client.UploadBatch;
 import com.vividpaintings.client.Uploader;
-import com.vividpaintings.client.gui.Text;
 import com.vividpaintings.client.gui.UploadMenu;
 import com.vividpaintings.client.tile.ClientImages;
 import com.vividpaintings.client.tile.TileCache;
@@ -19,6 +21,7 @@ import com.vividpaintings.network.Packets;
 import com.vividpaintings.network.Protocol;
 import com.vividpaintings.painting.Artwork;
 import com.vividpaintings.painting.GalleryEntry;
+import com.vividpaintings.painting.GallerySearch;
 import com.vividpaintings.painting.PaintingData;
 import com.vividpaintings.painting.PaintingShape;
 import com.vividpaintings.painting.PaintingStyle;
@@ -40,6 +43,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.contents.TranslatableContents;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -73,25 +77,27 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 public final class SelfTest {
-    private static final Logger LOGGER = LoggerFactory.getLogger("SelfTest");
+    // All results are written to the log
+    static final Logger LOGGER = LoggerFactory.getLogger("SelfTest");
 
     // The name of the world
     private static final String WORLD = "selftest";
 
     // The same as the default configuration
-    private static final ImageLimits LIMITS = new ImageLimits(8192, 50_000_000, 64 * 1024 * 1024);
+    static final ImageLimits LIMITS = new ImageLimits(8192, 50_000_000, 64 * 1024 * 1024);
 
     // The height of the ground in a flat world
-    private static final int GROUND = -60;
+    static final int GROUND = -60;
 
     // A listener of the mod loader forbids to interact with these entities, like a mod that protects land
     public static volatile Predicate<Entity> claimed = entity -> false;
 
-    private final Minecraft client = Minecraft.getInstance();
-    private final Path images = Path.of(System.getProperty("vividpaintings.images"));
+    final Minecraft client = Minecraft.getInstance();
+    final Path images = Path.of(System.getProperty("vividpaintings.images"));
     private final Path output = Path.of(System.getProperty("vividpaintings.output"));
 
     // Frame times since the last reset, in nanoseconds
@@ -158,6 +164,12 @@ public final class SelfTest {
             return;
         } else if ("items".equals(only)) {
             testItems();
+            return;
+        } else if ("wall".equals(only)) {
+            testWall();
+            return;
+        } else if ("gallery".equals(only)) {
+            new GalleryTest(this).run();
             return;
         }
 
@@ -274,15 +286,36 @@ public final class SelfTest {
         testItems();
 
         // 7. Many big pictures at once
+        testWall();
+
+        // 8. Uploading many images, organizing them and muting them
+        onServer(() -> {
+            // The wall is needed again
+            client.getSingleplayerServer().overworld().getEntities(Content.PAINTING_ENTITY, entity -> true).forEach(Entity::discard);
+            return null;
+        });
+        new GalleryTest(this).run();
+    }
+
+    /**
+     * Hang up many big pictures, join again, delete one of them, and check what guests can do
+     */
+    private void testWall() throws Exception {
+        // 1. Upload all of them at once. The server only accepts a limited number per second, the list waits for it
         look(new Vec3(0, GROUND + 11, 20), 180);
         settle();
         measure("empty wall");
         List<PaintingEntity> wall = new ArrayList<>();
         List<Artwork> photos = new ArrayList<>();
-        start = System.nanoTime();
-        for (int i = 0; i < 50; i++) {
-            photos.add(upload("photo_%02d.jpg".formatted(i)).artwork());
-        }
+        long start = System.nanoTime();
+        UploadBatch batch = new UploadBatch();
+        onClient(() -> {
+            batch.add(IntStream.range(0, 50).mapToObj(i -> ImageSource.of(images.resolve("photo_%02d.jpg".formatted(i)).toString())).toList());
+            batch.start(LIMITS, Compression.NONE, false);
+            return null;
+        });
+        waitUntil("50 uploads", () -> !batch.isRunning());
+        batch.items().forEach(item -> photos.add(item.result().artwork()));
         LOGGER.info("RESULT 50 uploads of 3840x2160: {} ms", (System.nanoTime() - start) / 1000000);
         for (int i = 0; i < 50; i++) {
             wall.add(place(new BlockPos(-22 + i % 10 * 5, GROUND + 3 + i / 10 * 4, 0)));
@@ -299,7 +332,7 @@ public final class SelfTest {
         measure("50 pictures");
         screenshot("wall");
 
-        // 8. Fly towards the wall and along it, everything has to load on the way
+        // 2. Fly towards the wall and along it, everything has to load on the way
         synchronized (frames) {
             frames.clear();
         }
@@ -318,7 +351,7 @@ public final class SelfTest {
         measure("close to one picture");
         screenshot("close");
 
-        // 9. The gallery with content
+        // 3. The gallery with content
         onClient(() -> {
             PaintingClient.openMenu(clientPainting(wall.get(4)));
             return null;
@@ -327,7 +360,7 @@ public final class SelfTest {
         screenshot("gui_gallery");
         closeScreen();
 
-        // 10. Leave and join again, everything has to be there again
+        // 4. Leave and join again, everything has to be there again
         onClient(() -> {
             client.level.disconnect();
             client.disconnect(new GenericMessageScreen(Component.literal("Leaving")));
@@ -373,10 +406,10 @@ public final class SelfTest {
         });
         look(new Vec3(0, GROUND + 11, 20), 180);
 
-        // 11. Delete a picture, its painting has to become blank everywhere
+        // 5. Delete a picture, its painting has to become blank everywhere
         List<String> hashes = photos.get(24).files();
         onServer(() -> {
-            GalleryEntry entry = PaintingServer.get().gallery().search(client.player.getUUID(), true, false, "photo_24").get(0);
+            GalleryEntry entry = PaintingServer.get().gallery().search(client.player.getUUID(), true, GallerySearch.DEFAULT.withQuery("photo_24"), List.of()).get(0);
             receive(new Packets.GalleryEdit(entry.id(), Packets.GalleryEdit.Action.DELETE));
             return null;
         });
@@ -386,7 +419,7 @@ public final class SelfTest {
             LOGGER.info("RESULT files left of the deleted image: {}", files1.filter(path -> hashes.stream().anyMatch(path.getFileName().toString()::startsWith)).toList());
         }
 
-        // 12. Mods that protect land have to be respected
+        // 6. Mods that protect land have to be respected
         PaintingEntity last = place(new BlockPos(0, GROUND + 25, 0));
         look(last.position().add(0, 0, 3), 180);
         for (boolean value : new boolean[]{true, false}) {
@@ -399,7 +432,7 @@ public final class SelfTest {
             LOGGER.info("RESULT edit while {}: {}", value ? "protected" : "not protected", width == (value ? 1 : 2) ? "correct" : "WRONG");
         }
 
-        // 13. A cancelled upload must not leave anything behind
+        // 7. A cancelled upload must not leave anything behind
         Path folder = onServer(() -> new GameServer(client.getSingleplayerServer()).directory());
         long before = countFiles(folder);
         onClient(() -> {
@@ -578,7 +611,7 @@ public final class SelfTest {
     /**
      * Press a key or a mouse button for a moment
      */
-    private void click(KeyMapping key) throws Exception {
+    void click(KeyMapping key) throws Exception {
         onClient(() -> {
             KeyMapping.click(key.getDefaultKey());
             return null;
@@ -904,7 +937,7 @@ public final class SelfTest {
     /**
      * Helper to add a painting to the world that already shows something
      */
-    private PaintingEntity show(BlockPos pos, Direction facing, Direction top, Artwork artwork, PaintingStyle style) throws Exception {
+    PaintingEntity show(BlockPos pos, Direction facing, Direction top, Artwork artwork, PaintingStyle style) throws Exception {
         return onServer(() -> {
             ServerLevel level = client.getSingleplayerServer().overworld();
             PaintingEntity painting = new PaintingEntity(level, pos, facing, top);
@@ -987,7 +1020,10 @@ public final class SelfTest {
         }
     }
 
-    private static PaintingStyle style(int width, int height, String frame, boolean glowing, boolean flat) {
+    /**
+     * Helper to create a style with the options that are used most often
+     */
+    static PaintingStyle style(int width, int height, String frame, boolean glowing, boolean flat) {
         return PaintingStyle.DEFAULT.withSize(width, height).withFrame(frame).withFlat(flat)
                 .withGlow(glowing ? PaintingStyle.Glow.IMAGE : PaintingStyle.Glow.OFF);
     }
@@ -995,26 +1031,32 @@ public final class SelfTest {
     /**
      * Let the server handle a packet as if the player sent it, has to be called on the server
      */
-    private void receive(Packet packet) {
+    void receive(Packet packet) {
         ServerPlayer player = client.getSingleplayerServer().getPlayerList().getPlayers().get(0);
         PaintingServer.get().receive(new GameUser(player), Protocol.encode(packet));
     }
 
-    private GalleryEntry upload(String file) throws Exception {
+    /**
+     * Helper to upload an image without the menu, waits until it is finished
+     */
+    GalleryEntry upload(String file) throws Exception {
         CompletableFuture<GalleryEntry> result = new CompletableFuture<>();
         long start = System.nanoTime();
         onClient(() -> {
-            Uploader.prepare(images.resolve(file).toString(), LIMITS, prepared -> {
+            Uploader.prepare(ImageSource.of(images.resolve(file).toString()), Compression.NONE, LIMITS, prepared -> {
                 LOGGER.info("{} prepared after {} ms", file, (System.nanoTime() - start) / 1000000);
-                Uploader.upload(prepared, prepared.name(), false, 3, 3, new Uploader.Listener() {
+                Uploader.upload(prepared, prepared.source().name(), false, 3, 3, new Uploader.Listener() {
                     @Override
                     public void uploaded(GalleryEntry entry) {
                         result.complete(entry);
                     }
 
+                    /**
+                     * Let the test fail
+                     */
                     @Override
-                    public void failed(Text reason) {
-                        result.completeExceptionally(new IOException(file + ": " + reason.value()));
+                    public void failed(String error) {
+                        result.completeExceptionally(new IOException(file + ": " + error));
                     }
                 });
             }, reason -> result.completeExceptionally(new IOException(file + ": " + reason.value())));
@@ -1047,7 +1089,10 @@ public final class SelfTest {
         return client.level == null ? null : (PaintingEntity) client.level.getEntity(painting.getId());
     }
 
-    private void look(Vec3 eye, float yaw) throws Exception {
+    /**
+     * Move the player to a position and let them look in a direction
+     */
+    void look(Vec3 eye, float yaw) throws Exception {
         onClient(() -> {
             client.player.getAbilities().flying = true;
             client.player.setDeltaMovement(Vec3.ZERO);
@@ -1065,7 +1110,7 @@ public final class SelfTest {
     /**
      * Wait until no more tiles are loading
      */
-    private void settle() throws Exception {
+    void settle() throws Exception {
         settle(700);
     }
 
@@ -1098,7 +1143,10 @@ public final class SelfTest {
                 sorted.get(sorted.size() * 99 / 100) / 1e6, sorted.getLast() / 1e6, memory);
     }
 
-    private void screenshot(String name) throws Exception {
+    /**
+     * Save a picture of the whole window
+     */
+    void screenshot(String name) throws Exception {
         pause(200);
         onClient(() -> {
             try (var image = Screenshot.takeScreenshot(client.getMainRenderTarget())) {
@@ -1108,7 +1156,10 @@ public final class SelfTest {
         });
     }
 
-    private boolean hasButton(String key) {
+    /**
+     * Helper to check whether a button is there and enabled
+     */
+    boolean hasButton(String key) {
         return findButton(key) != null;
     }
 
@@ -1121,10 +1172,15 @@ public final class SelfTest {
         if (client.screen == null) return null;
         String text = Component.translatable(key).getString();
         return client.screen.children().stream().filter(AbstractButton.class::isInstance).map(AbstractButton.class::cast)
-                .filter(button -> button.active && button.getMessage().getString().equals(text)).findFirst().orElse(null);
+                .filter(button -> button.active && (button.getMessage().getString().equals(text) ||
+                                                    button.getMessage().getContents() instanceof TranslatableContents label && label.getKey().equals(key)))
+                .findFirst().orElse(null);
     }
 
-    private void press(String key) throws Exception {
+    /**
+     * Press a button as soon as it is there
+     */
+    void press(String key) throws Exception {
         waitUntil("button " + key, () -> hasButton(key));
         onClient(() -> {
             findButton(key).onPress();
@@ -1135,7 +1191,7 @@ public final class SelfTest {
     /**
      * Type something into the only text box of the screen
      */
-    private void typeText(String text) throws Exception {
+    void typeText(String text) throws Exception {
         onClient(() -> {
             for (var child : client.screen.children()) {
                 if (child instanceof EditBox box) {
@@ -1146,18 +1202,27 @@ public final class SelfTest {
         });
     }
 
-    private void closeScreen() throws Exception {
+    /**
+     * Go back to the game
+     */
+    void closeScreen() throws Exception {
         onClient(() -> {
             client.setScreen(null);
             return null;
         });
     }
 
-    private <T> T onClient(Callable<T> task) throws Exception {
+    /**
+     * Run something on the thread of the game and wait for the result
+     */
+    <T> T onClient(Callable<T> task) throws Exception {
         return CompletableFuture.supplyAsync(() -> call(task), client).get(60, TimeUnit.SECONDS);
     }
 
-    private <T> T onServer(Callable<T> task) throws Exception {
+    /**
+     * Run something on the thread of the server and wait for the result
+     */
+    <T> T onServer(Callable<T> task) throws Exception {
         return CompletableFuture.supplyAsync(() -> call(task), client.getSingleplayerServer()).get(60, TimeUnit.SECONDS);
     }
 
@@ -1169,11 +1234,18 @@ public final class SelfTest {
         }
     }
 
-    private static void pause(long milliseconds) throws InterruptedException {
+    /**
+     * Helper to wait for some time
+     */
+    static void pause(long milliseconds) throws InterruptedException {
         Thread.sleep(milliseconds);
     }
 
-    private void waitUntil(String what, BooleanSupplier condition) throws Exception {
+    /**
+     * Wait until something happens
+     * @param what Describes it in the error message
+     */
+    void waitUntil(String what, BooleanSupplier condition) throws Exception {
         long end = System.currentTimeMillis() + 90000;
         while (!onClient(condition::getAsBoolean)) {
             if (System.currentTimeMillis() > end) throw new IllegalStateException("Timeout while waiting for: " + what);

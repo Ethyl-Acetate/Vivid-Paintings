@@ -8,6 +8,7 @@ import com.vividpaintings.network.Packets;
 import com.vividpaintings.network.Protocol;
 import com.vividpaintings.painting.Artwork;
 import com.vividpaintings.painting.GalleryEntry;
+import com.vividpaintings.painting.GallerySearch;
 import com.vividpaintings.painting.GridPos;
 import com.vividpaintings.painting.PaintingData;
 import com.vividpaintings.painting.PaintingState;
@@ -37,11 +38,15 @@ class DataTest {
     private static final PaintingStyle STYLE = new PaintingStyle(7, 3, PaintingStyle.Alignment.CROP, 3, PaintingStyle.Mirroring.VERTICAL, -50, 5,
             "minecraft:gold_block", "minecraft:stone", PaintingStyle.Glow.LIGHT, true, true, PaintingStyle.Filter.SMOOTH);
 
-    private static final PaintingState STATE = new PaintingState(new PaintingData(ARTWORK, STYLE,
+    // Uses as many different values as possible
+    private static final PaintingState STATE = new PaintingState(new PaintingData(ARTWORK, new UUID(5, 6), "Alex", STYLE,
             EnumSet.of(PaintingData.Upgrade.STURDY, PaintingData.Upgrade.GLOWING), new UUID(1, 2), "Steve"), Side.DOWN, Side.EAST);
 
     private static final GalleryEntry ENTRY = new GalleryEntry(new UUID(3, 4), ARTWORK, "日落 \"1\"", new UUID(5, 6), "Alex", true, 4, 3,
-            1234567890123L, 5_000_000, 6000);
+            List.of("landscape", "风景"), 1234567890123L, 5_000_000, 6000);
+
+    // A search where nothing has its default value
+    private static final GallerySearch SEARCH = new GallerySearch("query", GallerySearch.Tab.FAVORITES, GallerySearch.Sort.UPLOADER, "风景");
 
     @Test
     void stateSurvivesSaving() throws Exception {
@@ -81,10 +86,31 @@ class DataTest {
         assertEquals("\uD83D\uDE00", Names.clean("\uD83D\uDE00", 2));
     }
 
+    /**
+     * The same tag must always look the same, no matter who typed it
+     */
+    @Test
+    void tagsAreCleaned() {
+        assertEquals(List.of("风景", "pixel art", "a b"), GalleryEntry.parseTags(" 风景，Pixel Art、#风景;; a b# , \uFF03A B"));
+        assertEquals(List.of(), GalleryEntry.parseTags(" ,, "));
+        // Too long and too many
+        assertEquals(List.of("x".repeat(GalleryEntry.MAX_TAG)), GalleryEntry.parseTags("X".repeat(100)));
+        assertEquals(GalleryEntry.MAX_TAGS, GalleryEntry.parseTags("1,2,3,4,5,6,7,8,9,10").size());
+        // A save from an earlier version
+        Tree old = new Tree();
+        GalleryEntry.SCHEMA.save(ENTRY).values().forEach((name, value) -> {
+            if (!name.equals("Tags")) {
+                old.put(name, value);
+            }
+        });
+        assertEquals(ENTRY.withInfo("", 4, 3, List.of()), GalleryEntry.SCHEMA.load(old));
+    }
+
     private static List<Packet> packetsToServer() {
         return List.of(new Packets.UploadStart(5, ARTWORK, "name", true, 3, 2, 100000, 500), new Packets.UploadCancel(),
-                new Packets.FileRequest(ARTWORK.hash(), true), new Packets.DownloadAck(7), new Packets.GalleryRequest("query", true, 3),
+                new Packets.FileRequest(ARTWORK.hash(), true), new Packets.DownloadAck(7), new Packets.GalleryRequest(SEARCH, 3),
                 new Packets.GalleryEdit(new UUID(1, -1), Packets.GalleryEdit.Action.DELETE),
+                new Packets.GalleryUpdate(new UUID(1, -1), "new name", 16, 1, ENTRY.tags()), new Packets.Favorite(new UUID(1, -1), true),
                 new Packets.EditPainting(1, -5, BLOCK, Optional.of(new UUID(8, 9)), STYLE, false), new Packets.EditPainting(2, 5, BLOCK, Optional.empty(), STYLE, true),
                 new Packets.AttackPainting(Integer.MAX_VALUE));
     }
@@ -93,7 +119,8 @@ class DataTest {
         return List.of(new Packets.UploadProgress(5, 300), new Packets.UploadResult(5, Optional.of(ENTRY), ""),
                 new Packets.UploadResult(5, Optional.empty(), "quota"), new Packets.FileGone(ARTWORK.preview()),
                 new Packets.PaintingEdited(7, BLOCK, ARTWORK, STYLE),
-                new Packets.GalleryPage(List.of(ENTRY, ENTRY), 1, 2, true, false, true, new ImageLimits(8192, 50_000_000, 1 << 26)),
+                new Packets.GalleryPage(List.of(ENTRY, ENTRY), List.of(ENTRY.id()), ENTRY.tags(), 1, 2, true, false, true,
+                        new ImageLimits(8192, 50_000_000, 1 << 26)),
                 new Packets.OpenMenu(-7));
     }
 

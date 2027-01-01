@@ -103,6 +103,13 @@ public class ImageFileTest {
         assertTrue(ImageFile.clean(load("lossless.webp")).info().alpha());
         assertTrue(ImageFile.clean(load("palette.png")).info().alpha());
         assertFalse(ImageFile.clean(load("lossy.webp")).info().alpha());
+        // Compressing them again must not turn a photo into a much bigger lossless file
+        for (String name : new String[]{"lossy.webp", "alpha.webp", "baseline.jpg"}) {
+            assertTrue(ImageFile.clean(load(name)).isLossy(), name);
+        }
+        for (String name : new String[]{"lossless.webp", "alpha.png"}) {
+            assertFalse(ImageFile.clean(load(name)).isLossy(), name);
+        }
     }
 
     /**

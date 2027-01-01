@@ -17,6 +17,7 @@ final class RateLimiter {
         CHECK_FILE(512, 100), // Entering an area with many paintings needs a lot of these at once
         SHOW_GALLERY(8, 4),
         EDIT_GALLERY(10, 2),
+        FAVORITE(20, 5),
         EDIT_PAINTING(30, 12), // Sent repeatedly while moving a slider
         ATTACK(10, 10);
 

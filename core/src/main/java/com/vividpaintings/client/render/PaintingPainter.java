@@ -3,6 +3,7 @@
 package com.vividpaintings.client.render;
 
 import com.vividpaintings.Config;
+import com.vividpaintings.client.MuteList;
 import com.vividpaintings.client.tile.AtlasTexture;
 import com.vividpaintings.client.tile.ClientImage;
 import com.vividpaintings.client.tile.ClientImages;
@@ -111,13 +112,17 @@ public final class PaintingPainter {
      * Draw a painting
      */
     public static void draw(PaintingState state, Viewer viewer, Target target) {
-        new PaintingPainter(state, viewer, target).draw(state.artwork(), state.style());
+        new PaintingPainter(state, viewer, target).draw(state.artwork(), state.style(), MuteList.get().isMuted(state.data()));
     }
 
-    private void draw(Artwork artwork, PaintingStyle style) {
+    /**
+     * A helper function to draw everything
+     * @param muted Whether the player does not want to see the image. Then there is only an empty canvas with the same size
+     */
+    private void draw(Artwork artwork, PaintingStyle style, boolean muted) {
         // 1. Find out which parts the painting consists of
         layout = PaintingLayout.of(artwork, style);
-        ClientImage image = artwork.isBlank() ? null : ClientImages.get().use(artwork);
+        ClientImage image = artwork.isBlank() || muted ? null : ClientImages.get().use(artwork);
         boolean loaded = image != null && image.finestLevel() >= 0;
         boolean covered = loaded && !artwork.alpha() && layout.isCovered();
         // Without a background nothing holds the image in front of the wall, then it lies directly on it like a sticker.

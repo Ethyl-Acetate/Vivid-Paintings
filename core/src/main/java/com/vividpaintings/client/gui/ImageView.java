@@ -1,11 +1,13 @@
 // `ImageView.java`: Draws images in menus, uses the same tiles as the paintings in the world
 package com.vividpaintings.client.gui;
 
+import com.vividpaintings.client.MuteList;
 import com.vividpaintings.client.tile.ClientImage;
 import com.vividpaintings.client.tile.ClientImages;
 import com.vividpaintings.client.tile.Tile;
 import com.vividpaintings.image.Pyramid;
 import com.vividpaintings.painting.Artwork;
+import com.vividpaintings.painting.GalleryEntry;
 
 final class ImageView {
     // Loading order, menus go before everything in the world
@@ -13,6 +15,18 @@ final class ImageView {
     private static final double PRIORITY = -1500;
 
     private ImageView() {
+    }
+
+    /**
+     * Draw a picture of the gallery, unless the player does not want to see it, see `draw`
+     */
+    static void drawEntry(Canvas canvas, GalleryEntry entry, int areaX, int areaY, int areaWidth, int areaHeight) {
+        if (!MuteList.get().isMuted(entry)) {
+            draw(canvas, entry.artwork(), areaX, areaY, areaWidth, areaHeight);
+            return;
+        }
+        canvas.fill(areaX, areaY, areaX + areaWidth, areaY + areaHeight, 0xFF202020);
+        canvas.centeredText(Text.of("muted"), areaX + areaWidth / 2, areaY + areaHeight / 2 - 4, Text.GRAY);
     }
 
     /**

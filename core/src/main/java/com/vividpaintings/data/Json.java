@@ -8,8 +8,13 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonPrimitive;
+import com.vividpaintings.VividPaintings;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -36,6 +41,41 @@ public final class Json {
         } catch (JsonParseException | NumberFormatException e) {
             throw new IOException("The JSON file is damaged: " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * Replace a file, if anything goes wrong the old one stays intact
+     */
+    public static void save(Path path, Tree tree) throws IOException {
+        Files.createDirectories(path.getParent());
+        Path temporary = path.resolveSibling(path.getFileName() + ".tmp");
+        Files.write(temporary, write(tree).getBytes(StandardCharsets.UTF_8));
+        Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    /**
+     * Read a file that the game can also work without
+     * <br>If it is damaged it gets another name, so it is not overwritten and can still be repaired
+     * @return the content, null if the file does not exist or can not be read
+     */
+    public static Tree load(Path path) {
+        if (!Files.exists(path)) return null;
+
+        try {
+            Tree tree = read(new String(Files.readAllBytes(path), StandardCharsets.UTF_8));
+            int version = DataFormat.versionOf(tree);
+            if (version >= 1 && version <= DataFormat.VERSION) return DataFormat.upgrade(tree);
+            VividPaintings.LOGGER.warn("The file {} was saved by a newer version of this mod, or it has no version", path);
+        } catch (IOException e) {
+            VividPaintings.LOGGER.warn("The file {} could not be read: {}", path, e.getMessage());
+        }
+
+        try {
+            Files.move(path, path.resolveSibling(path.getFileName() + ".damaged"), StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException e) {
+            VividPaintings.LOGGER.warn("Could not rename the file {}", path, e);
+        }
+        return null;
     }
 
     private static JsonElement toJson(Object value) {

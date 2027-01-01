@@ -27,7 +27,10 @@ public final class Uploader {
     public interface Listener {
         void uploaded(GalleryEntry entry);
 
-        void failed(Text reason);
+        /**
+         * @param error The name of the error, see `Text.error`
+         */
+        void failed(String error);
     }
 
     private Uploader() {
@@ -35,27 +38,26 @@ public final class Uploader {
 
     /**
      * Load an image in the background and prepare it for the upload
-     * @param source    A file path or a URL
      * @param limits    What the server accepts
      * @param onSuccess Called on the main thread with the result
      * @param onError   Called on the main thread with the reason
      */
-    public static void prepare(String source, ImageLimits limits, Consumer<ImageLoader.Prepared> onSuccess, Consumer<Text> onError) {
+    public static void prepare(ImageSource source, Compression compression, ImageLimits limits,
+                               Consumer<ImageLoader.Prepared> onSuccess, Consumer<Text> onError) {
         ClientPlatform platform = PaintingClient.platform();
         ClientImages images = ClientImages.get();
         ImageFiles files = images.files();
-        String cleaned = source.strip();
         images.worker().execute(() -> {
             try {
-                ImageLoader.Prepared prepared = ImageLoader.load(cleaned, limits, files);
+                ImageLoader.Prepared prepared = ImageLoader.load(source, compression, limits, files);
                 platform.execute(() -> {
                     images.addLocal(prepared.artwork());
                     onSuccess.accept(prepared);
                 });
-            } catch (ImageLoader.UserException e) {
+            } catch (UserException e) {
                 platform.execute(() -> onError.accept(e.text));
             } catch (IOException | RuntimeException e) {
-                VividPaintings.LOGGER.error("Could not load {}", ImageLoader.describe(cleaned), e);
+                VividPaintings.LOGGER.error("Could not load {}", source.description(), e);
                 platform.execute(() -> onError.accept(Text.error("unreadable")));
             }
         });
@@ -123,7 +125,7 @@ public final class Uploader {
         if (result.entry().isPresent()) {
             previous.uploaded(result.entry().get());
         } else {
-            previous.failed(Text.error(result.error()));
+            previous.failed(result.error());
         }
     }
 

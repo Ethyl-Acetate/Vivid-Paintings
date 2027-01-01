@@ -6,8 +6,11 @@ Minecraft 模组：上传自己的图片并挂在墙上。
 
 - 合成：`画 + 纸`（无序），或在创造模式的“功能方块”里拿取。
 - 放到墙、地板或天花板上，右键打开画廊。挂画的人是所有者，只有所有者和管理员可以修改这幅画，其他人只能看和破坏。
-- 上传：把文件拖进窗口、点“选择文件”，或粘贴路径 / 网址。支持 PNG、JPEG、WebP；BMP 和 GIF（只取第一帧）会转成无损 PNG。
-- 画廊里左键使用图片，右键查看大图、隐藏或删除。
+- 上传：把文件拖进窗口、点“选择文件”、按 Ctrl+V 粘贴剪贴板里的图片，或粘贴路径 / 网址。支持 PNG、JPEG、WebP；BMP 和 GIF（只取第一帧）会转成无损 PNG。
+  - 可以一次选择多张，依次上传，并显示每张的进度和失败原因。关闭界面后会在后台继续
+  - 可以缩小尺寸或降低画质，并显示压缩后的文件大小。默认按原图上传
+- 画廊里左键使用图片，右键查看大图、编辑信息、隐藏或删除，点右上角的星星收藏。详见[画廊](#画廊)。
+- 按 `I` 屏蔽正在看的画，可以在“控制”里改键。详见[屏蔽图片](#屏蔽图片)。
 - “外观”里可以调整：
   - 大小（最大 16 格）和位置（每次 1/16 格，可以沿着墙一直移动）。放大后碰到旁边的画时会自动避让
   - 对齐方式：保持图片比例，或者用拉伸、填充、裁剪占满整数格
@@ -17,6 +20,25 @@ Minecraft 模组：上传自己的图片并挂在墙上。
 - 画挂在离它中心最近的实心方块上，这个方块被破坏时画会掉落。移动画时会自动更换。
 - 潜行右键会穿过画，作用于后面的方块。例如空手潜行右键，可以打开藏在画后面的箱子。
 - 普通破坏会掉落不带图片的画。潜行破坏，或在创造模式下用鼠标中键选取，可以保留图片和样式。升级总是保留。
+
+### 粘贴图片
+
+截图，或在浏览器、文件管理器里复制图片后，在上传界面按 Ctrl+V（macOS 是 Cmd+V）。
+
+Windows 和 macOS 不需要安装任何东西，但 macOS 一次只能粘贴一个复制的文件。Linux 需要先安装剪贴板工具：Wayland 用 `wl-clipboard`，X11 用 `xclip`。
+
+### 画廊
+
+- 可以只看自己上传的、收藏的或最近使用的图片，按时间、名称或上传者排序，并按标签筛选。
+- “编辑信息”可以修改图片的名称、标签和默认尺寸，只有上传者和管理员可以使用。已经挂好的画不受影响。
+- 标签所有人可见，每张图片最多 8 个。
+- 收藏和最近使用保存在服务器上，每位玩家各自独立。
+
+### 屏蔽图片
+
+可以屏蔽某张图片、某位上传者的所有图片、所有不是自己上传的图片，或全部图片。只影响自己看到的画面。
+
+被屏蔽的画在墙上显示为空白画布，在画廊里只显示“已屏蔽”，图片也不会下载。屏蔽名单保存在 `config/vividpaintings_muted.json`，对所有服务器有效。
 
 ### 合成
 
@@ -54,7 +76,7 @@ Minecraft 模组：上传自己的图片并挂在墙上。
 | `vividpaintings.edit.own` | 修改自己挂的画 | `editOwnPermissionLevel` |
 | `vividpaintings.edit.others` | 修改别人挂的画，以及没有所有者的画 | `editOthersPermissionLevel` |
 | `vividpaintings.delete.others` | 删除别人上传的图片，自己的总能删除 | `deleteOthersPermissionLevel` |
-| `vividpaintings.moderate` | 查看、隐藏和显示别人的图片 | `moderatorPermissionLevel` |
+| `vividpaintings.moderate` | 查看、隐藏和显示别人的图片，编辑它们的信息 | `moderatorPermissionLevel` |
 
 安装 LuckPerms 等权限模组后由它管理，它没有设置的权限仍按 OP 等级判断。能否破坏画由领地模组决定。
 
@@ -86,7 +108,7 @@ Minecraft 模组：上传自己的图片并挂在墙上。
 | `server.editOwnPermissionLevel` | 0 | 修改自己的画所需的权限等级 |
 | `server.editOthersPermissionLevel` | 2 | 修改别人的画所需的权限等级 |
 | `server.deleteOthersPermissionLevel` | 2 | 删除别人的图片所需的权限等级 |
-| `server.moderatorPermissionLevel` | 2 | 查看和隐藏别人的图片所需的权限等级 |
+| `server.moderatorPermissionLevel` | 2 | 查看、隐藏别人的图片和编辑它们的信息所需的权限等级 |
 | `server.megabytesPerSecondPerPlayer` | 4 | 每位玩家的下载限速 |
 | `server.megabytesPerSecondTotal` | 20 | 服务器总下载限速 |
 | `server.maxAvoidBlocks` | 2 | 调整尺寸时，画最多移动几格来避让旁边的画（0～8） |
@@ -95,7 +117,7 @@ Minecraft 模组：上传自己的图片并挂在墙上。
 | `client.tileUploadsPerFrame` | 4 | 每帧最多上传多少小块 |
 | `client.smoothCloseUp` | false | 贴近看时是否平滑像素，每幅画可以在“外观”里单独设置 |
 
-图片保存在 `<存档>/vividpaintings/`，没有任何记录引用的文件会自动删除。客户端缓存在 `<游戏目录>/vividpaintings_cache/`，按服务器分开存放，可以随时删除。
+图片保存在 `<存档>/vividpaintings/`，没有任何记录引用的文件会自动删除。每位玩家的收藏和最近使用保存在其中的 `players` 文件夹。客户端缓存在 `<游戏目录>/vividpaintings_cache/`，按服务器分开存放，可以随时删除。
 
 ## 开发
 
@@ -116,7 +138,7 @@ gradlew :forge-1.16.5:runSelftest -PoldVersions
 gradlew :forge-1.7.10:runObfClient -PoldVersions -Pselftest   # 用打包好的 jar 在真正的 1.7.10 里检查
 ```
 
-设置环境变量 `SELFTEST_ONLY=look` 后，1.21.1 的 `runSelftest` 只检查外观、样式界面和实体查找性能，大约一分半钟；设置为 `move` 时只检查移动画，`items` 只检查物品、魔杖和编辑权限，`search` 只测实体查找性能。
+设置环境变量 `SELFTEST_ONLY=look` 后，1.21.1 的 `runSelftest` 只检查外观、样式界面和实体查找性能，大约一分半钟；设置为 `move` 时只检查移动画，`items` 只检查物品、魔杖和编辑权限，`wall` 只检查同时显示 50 张大图和重新进入世界，`gallery` 只检查批量上传、画廊和屏蔽，`search` 只测实体查找性能。
 
 `runSelftest` 从 `fabric/runs/selftest/images` 读取测试图片，截图写到 `<加载器>/runs/selftest/output`。
 

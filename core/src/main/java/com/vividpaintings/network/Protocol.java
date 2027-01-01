@@ -10,7 +10,7 @@ import java.util.List;
 
 public final class Protocol {
     // Has to be increased together with every change of a packet
-    public static final int VERSION = 5;
+    public static final int VERSION = 6;
 
     // The name of our network channel. Different versions have different channels, so they never try to understand each other
     public static final String CHANNEL = "v" + VERSION;
@@ -24,6 +24,8 @@ public final class Protocol {
             new Kind<>(Packets.DownloadAck.class, Packets.DownloadAck.SCHEMA),
             new Kind<>(Packets.GalleryRequest.class, Packets.GalleryRequest.SCHEMA),
             new Kind<>(Packets.GalleryEdit.class, Packets.GalleryEdit.SCHEMA),
+            new Kind<>(Packets.GalleryUpdate.class, Packets.GalleryUpdate.SCHEMA),
+            new Kind<>(Packets.Favorite.class, Packets.Favorite.SCHEMA),
             new Kind<>(Packets.EditPainting.class, Packets.EditPainting.SCHEMA),
             new Kind<>(Packets.AttackPainting.class, Packets.AttackPainting.SCHEMA)
     );

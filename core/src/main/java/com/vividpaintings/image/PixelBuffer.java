@@ -1,6 +1,8 @@
 // `PixelBuffer.java`: A plain ARGB image in memory, one level of an image pyramid
 package com.vividpaintings.image;
 
+import java.util.Arrays;
+
 public final class PixelBuffer {
     private final int width;
     private final int height;
@@ -57,6 +59,79 @@ public final class PixelBuffer {
             }
         }
         return new PixelBuffer(w, h, out);
+    }
+
+    /**
+     * Create a smaller image of any size
+     * <br>Each new pixel is the average of the area it covers, so nothing is skipped and thin lines do not disappear
+     * @param newWidth  The new width, not bigger than the current one
+     * @param newHeight The new height, not bigger than the current one
+     */
+    public PixelBuffer scaled(int newWidth, int newHeight) {
+        int[] out = new int[newWidth * newHeight];
+        // Sums for each new column: alpha, red, green and blue, the colors are weighted by the alpha like in `average`
+        double[] row = new double[newWidth * 4];
+        double[] sums = new double[newWidth * 4];
+        double stepX = (double) width / newWidth;
+        double stepY = (double) height / newHeight;
+        int current = -1; // The row that `row` belongs to
+
+        for (int y = 0; y < newHeight; y++) {
+            // 1. Add all rows this one covers, the first and the last one often only partially
+            double start = y * stepY;
+            double end = Math.min(height, start + stepY);
+            Arrays.fill(sums, 0);
+            for (int sy = (int) start; sy < end; sy++) {
+                double weight = Math.min(end, sy + 1) - Math.max(start, sy);
+                // Rounding errors can leave a tiny rest of the next row
+                if (weight < 1e-9) continue;
+                // The last row is often needed again
+                if (sy != current) {
+                    sumColumns(sy, row, stepX);
+                    current = sy;
+                }
+                for (int i = 0; i < sums.length; i++) {
+                    sums[i] += row[i] * weight;
+                }
+            }
+
+            // 2. Convert the sums back to colors
+            double area = stepX * (end - start);
+            for (int x = 0; x < newWidth; x++) {
+                double alpha = sums[x * 4];
+                // All invisible, the color does not matter
+                if (alpha <= 0) continue;
+                out[y * newWidth + x] = toChannel(alpha / area) << 24 | toChannel(sums[x * 4 + 1] / alpha) << 16 |
+                                        toChannel(sums[x * 4 + 2] / alpha) << 8 | toChannel(sums[x * 4 + 3] / alpha);
+            }
+        }
+        return new PixelBuffer(newWidth, newHeight, out);
+    }
+
+    /**
+     * A helper function to add up the pixels of a single row that belong to each new column
+     */
+    private void sumColumns(int y, double[] sums, double step) {
+        Arrays.fill(sums, 0);
+        for (int x = 0; x < sums.length / 4; x++) {
+            double start = x * step;
+            double end = Math.min(width, start + step);
+            for (int sx = (int) start; sx < end; sx++) {
+                int color = pixels[y * width + sx];
+                double weight = (Math.min(end, sx + 1) - Math.max(start, sx)) * (color >>> 24);
+                sums[x * 4] += weight;
+                sums[x * 4 + 1] += weight * (color >> 16 & 255);
+                sums[x * 4 + 2] += weight * (color >> 8 & 255);
+                sums[x * 4 + 3] += weight * (color & 255);
+            }
+        }
+    }
+
+    /**
+     * Helper to round a color channel
+     */
+    private static int toChannel(double value) {
+        return Math.min(255, (int) (value + 0.5));
     }
 
     /**

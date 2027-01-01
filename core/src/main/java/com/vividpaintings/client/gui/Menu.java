@@ -6,9 +6,11 @@ import com.vividpaintings.client.PaintingClient;
 import com.vividpaintings.network.Packets;
 import com.vividpaintings.painting.GalleryEntry;
 
+import java.util.List;
+
 public abstract class Menu {
     private final Text title;
-    protected final ClientPainting painting;
+    protected final ClientPainting painting; // Null if the menu does not need one
 
     // Set as soon as the menu is visible
     protected MenuHost host;
@@ -44,7 +46,7 @@ public abstract class Menu {
      */
     public void tick() {
         // Close the menu if someone else removed the painting
-        if (painting.isGone()) {
+        if (painting != null && painting.isGone()) {
             close();
         }
     }
@@ -85,9 +87,16 @@ public abstract class Menu {
     }
 
     /**
-     * Handle a file that was dropped onto the window
+     * Handle files that were dropped onto the window
      */
-    public void dropFile(String path) {
+    public void dropFiles(List<String> paths) {
+    }
+
+    /**
+     * Handle that the player pressed the keys to paste something, but not into a text box
+     * @param text The text in the clipboard, empty if there is something else
+     */
+    public void paste(String text) {
     }
 
     /**

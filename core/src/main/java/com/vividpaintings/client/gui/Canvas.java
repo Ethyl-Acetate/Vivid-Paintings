@@ -19,6 +19,11 @@ public interface Canvas {
 
     void text(Text text, int x, int y, int color);
 
+    /**
+     * Draw a text that is shortened if it needs more space than `maxWidth`
+     */
+    void shortText(Text text, int x, int y, int maxWidth, int color);
+
     void centeredText(Text text, int x, int y, int color);
 
     /**

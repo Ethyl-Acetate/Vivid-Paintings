@@ -22,6 +22,9 @@ import org.joml.Matrix4f;
 import java.util.List;
 
 public record GameCanvas(GuiGraphics graphics) implements Canvas {
+    // Put behind a text that was shortened
+    private static final String ELLIPSIS = "...";
+
     /**
      * Translate a text
      */
@@ -48,6 +51,20 @@ public record GameCanvas(GuiGraphics graphics) implements Canvas {
     @Override
     public void text(Text text, int x, int y, int color) {
         graphics.drawString(font(), translate(text), x, y, color);
+    }
+
+    /**
+     * Draw a text, the end is replaced with dots if there is not enough space
+     */
+    @Override
+    public void shortText(Text text, int x, int y, int maxWidth, int color) {
+        Component translated = translate(text);
+        if (font().width(translated) <= maxWidth) {
+            graphics.drawString(font(), translated, x, y, color);
+            return;
+        }
+        String shortened = font().plainSubstrByWidth(translated.getString(), maxWidth - font().width(ELLIPSIS));
+        graphics.drawString(font(), shortened + ELLIPSIS, x, y, color);
     }
 
     @Override

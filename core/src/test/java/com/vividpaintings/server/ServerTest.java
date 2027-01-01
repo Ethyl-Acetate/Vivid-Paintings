@@ -10,6 +10,7 @@ import com.vividpaintings.network.Packets;
 import com.vividpaintings.network.Protocol;
 import com.vividpaintings.painting.Artwork;
 import com.vividpaintings.painting.GalleryEntry;
+import com.vividpaintings.painting.GallerySearch;
 import com.vividpaintings.painting.GridPos;
 import com.vividpaintings.painting.PaintingData;
 import com.vividpaintings.painting.PaintingShape;
@@ -25,6 +26,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -288,8 +290,25 @@ class ServerTest {
 
         private Packets.GalleryPage page() {
             received.clear();
-            say(new Packets.GalleryRequest("", false, 0));
+            say(new Packets.GalleryRequest(GallerySearch.DEFAULT, 0));
             return await(Packets.GalleryPage.class);
+        }
+
+        /**
+         * Search in the gallery
+         * @return the names of the pictures on the first page
+         */
+        private List<String> search(GallerySearch search) {
+            received.clear();
+            say(new Packets.GalleryRequest(search, 0));
+            return await(Packets.GalleryPage.class).entries().stream().map(GalleryEntry::name).toList();
+        }
+
+        /**
+         * Put a picture on a painting
+         */
+        private void use(int entity, GalleryEntry entry) {
+            say(new Packets.EditPainting(1, entity, paintings.get(entity).block, Optional.of(entry.id()), PaintingStyle.DEFAULT, false));
         }
 
         @Override
@@ -381,7 +400,7 @@ class ServerTest {
         }).get();
         try (Stream<Path> files = Files.walk(directory)) {
             return files.filter(Files::isRegularFile).map(path -> path.getFileName().toString())
-                    .filter(name -> !name.startsWith("gallery.json")).collect(Collectors.toSet());
+                    .filter(name -> !name.contains(".json")).collect(Collectors.toSet());
         }
     }
 
@@ -1028,6 +1047,199 @@ class ServerTest {
         assertEquals("no_permission", alice.upload(Image.of(30, 30, 22), false).error());
     }
 
+    /**
+     * Add a picture without uploading anything
+     * @param created When it was uploaded
+     */
+    private GalleryEntry addPicture(String name, Player owner, int created, boolean hidden, String... tags) {
+        Artwork artwork = new Artwork(Hash.of((name + created).getBytes(StandardCharsets.UTF_8)), "", 30, 20, false);
+        GalleryEntry entry = new GalleryEntry(UUID.randomUUID(), artwork, name, owner.id, owner.name, hidden, 3, 2, List.of(tags), created, 10, 0);
+        server.gallery().put(entry);
+        return entry;
+    }
+
+    /**
+     * Only the uploader and moderators can change the information
+     */
+    @Test
+    void picturesCanBeEdited() {
+        Player alice = new Player("Alice");
+        Player bob = new Player("Bob");
+        GalleryEntry entry = addPicture("old", alice, 1, false);
+
+        // 1. Only by the uploader and moderators
+        bob.say(new Packets.GalleryUpdate(entry.id(), "stolen", 1, 1, List.of()));
+        assertEquals(entry, server.gallery().get(entry.id()));
+        alice.say(new Packets.GalleryUpdate(entry.id(), "new\nname", 6, 4, List.of("Landscape", "landscape", "#Sea")));
+        GalleryEntry changed = entry.withInfo("newname", 6, 4, List.of("landscape", "sea"));
+        assertEquals(changed, server.gallery().get(entry.id()));
+        bob.level = 2;
+        bob.say(new Packets.GalleryUpdate(entry.id(), "moderated", 6, 4, changed.tags()));
+        assertEquals("moderated", server.gallery().get(entry.id()).name());
+        assertEquals(alice.id, server.gallery().get(entry.id()).owner());
+
+        // 2. A picture always has a name
+        alice.say(new Packets.GalleryUpdate(entry.id(), " ", 6, 4, changed.tags()));
+        assertEquals("moderated", server.gallery().get(entry.id()).name());
+
+        // 3. Everything is saved, and deleted pictures do not come back
+        restart();
+        assertEquals(entry.withInfo("moderated", 6, 4, changed.tags()), server.gallery().get(entry.id()));
+        alice.say(new Packets.GalleryEdit(entry.id(), Packets.GalleryEdit.Action.DELETE));
+        alice.say(new Packets.GalleryUpdate(entry.id(), "ghost", 6, 4, List.of()));
+        assertNull(server.gallery().get(entry.id()));
+        assertTrue(alice.errors.isEmpty());
+    }
+
+    /**
+     * Search with all orders, tabs and tags, hidden pictures stay hidden
+     */
+    @Test
+    void galleryIsSortedAndFiltered() {
+        Player alice = new Player("alice");
+        Player bob = new Player("Bob");
+        addPicture("banana", alice, 1, false, "fruit", "yellow");
+        addPicture("Apple", bob, 2, false, "fruit");
+        addPicture("cherry", alice, 3, false, "fruit", "red");
+        addPicture("sun", bob, 4, false, "yellow");
+        addPicture("secret", bob, 5, true, "fruit", "hidden tag");
+
+        // 1. The order
+        GallerySearch search = GallerySearch.DEFAULT;
+        assertEquals(List.of("sun", "cherry", "Apple", "banana"), alice.search(search));
+        assertEquals(List.of("Apple", "banana", "cherry", "sun"), alice.search(search.withSort(GallerySearch.Sort.NAME)));
+        // Pictures of the same player stay sorted by their age
+        assertEquals(List.of("cherry", "banana", "sun", "Apple"), alice.search(search.withSort(GallerySearch.Sort.UPLOADER)));
+
+        // 2. The filters
+        assertEquals(List.of("cherry", "banana"), alice.search(search.withTab(GallerySearch.Tab.MINE)));
+        assertEquals(List.of("cherry", "Apple", "banana"), alice.search(search.withTag("fruit")));
+        assertEquals(List.of("sun", "banana"), alice.search(search.withQuery(" YELL")));
+        assertEquals(List.of("Apple"), alice.search(search.withTag("fruit").withQuery("bob")));
+        assertEquals(List.of(), alice.search(search.withTag("hidden tag")));
+
+        // 3. Nobody learns anything about hidden pictures from the tags
+        assertEquals(List.of("fruit", "yellow", "red"), alice.page().tags());
+        assertEquals(List.of("fruit", "yellow", "hidden tag", "red"), bob.page().tags());
+    }
+
+    /**
+     * The lists of a player have the right order and survive a restart
+     */
+    @Test
+    void favoritesAndRecentPicturesAreRemembered() throws Exception {
+        Player alice = new Player("Alice");
+        Player bob = new Player("Bob");
+        GalleryEntry first = addPicture("first", alice, 1, false);
+        GalleryEntry second = addPicture("second", bob, 2, false);
+        GalleryEntry secret = addPicture("secret", bob, 3, true);
+        GallerySearch favorites = GallerySearch.DEFAULT.withTab(GallerySearch.Tab.FAVORITES);
+        GallerySearch recent = GallerySearch.DEFAULT.withTab(GallerySearch.Tab.RECENT);
+
+        // 1. The last one goes first, also if it is an old picture
+        for (GalleryEntry entry : List.of(second, first, first, secret)) {
+            alice.say(new Packets.Favorite(entry.id(), true));
+        }
+        assertEquals(List.of("first", "second"), alice.search(favorites));
+        assertEquals(List.of(), bob.search(favorites));
+        assertEquals(List.of(second.id(), first.id()), alice.page().favorites());
+
+        // 2. Pictures are only used if they really are on a painting
+        Painting painting = new Painting();
+        alice.own(1, painting);
+        alice.use(1, first);
+        alice.use(1, second);
+        alice.use(1, first);
+        alice.use(1, secret);
+        assertEquals(List.of("first", "second"), alice.search(recent));
+        assertEquals(first.artwork(), painting.state.artwork());
+        assertEquals(alice.id, painting.state.data().uploader());
+        painting.editable = false;
+        alice.use(1, second);
+        assertEquals(List.of("first", "second"), alice.search(recent));
+
+        // 3. Everything is still there after a restart
+        restart();
+        assertEquals(List.of("first", "second"), alice.search(favorites));
+        assertEquals(List.of("first", "second"), alice.search(recent));
+
+        // 4. Remove one, delete one and hide one
+        alice.say(new Packets.Favorite(first.id(), false));
+        assertEquals(List.of("second"), alice.search(favorites));
+        bob.say(new Packets.GalleryEdit(second.id(), Packets.GalleryEdit.Action.HIDE));
+        assertEquals(List.of(), alice.search(favorites));
+        alice.say(new Packets.GalleryEdit(first.id(), Packets.GalleryEdit.Action.DELETE));
+        assertEquals(List.of(), alice.search(recent));
+
+        // 5. A damaged file is replaced, but not deleted
+        server.close();
+        Path file = directory.resolve("players").resolve(alice.id + ".json");
+        Files.write(file, new byte[]{'{', 'x'});
+        restart();
+        assertEquals(List.of(), alice.search(favorites));
+        alice.say(new Packets.Favorite(addPicture("third", alice, 4, false).id(), true));
+        restart();
+        assertEquals(List.of("third"), alice.search(favorites));
+        assertEquals(2, Files.size(directory.resolve("players").resolve(alice.id + ".json.damaged")));
+    }
+
+    /**
+     * Nobody can fill the disk with favorites, but deleted pictures make space for new ones
+     */
+    @Test
+    void favoritesAreLimited() {
+        Player alice = new Player("Alice");
+        List<GalleryEntry> entries = new ArrayList<>();
+        for (int i = 0; i <= PlayerLists.MAX_FAVORITES; i++) {
+            entries.add(addPicture("picture" + i, alice, i, false));
+            time += 1_000_000_000;
+            alice.say(new Packets.Favorite(entries.get(i).id(), true));
+        }
+        assertEquals(List.of("too_many_favorites"), alice.errors);
+        server.gallery().remove(entries.get(0).id());
+        alice.say(new Packets.Favorite(entries.get(PlayerLists.MAX_FAVORITES).id(), true));
+        assertEquals(1, alice.errors.size());
+        assertEquals("picture" + PlayerLists.MAX_FAVORITES, alice.search(GallerySearch.DEFAULT.withTab(GallerySearch.Tab.FAVORITES)).get(0));
+    }
+
+    /**
+     * The server must not stutter while players look through a big gallery
+     */
+    @Test
+    void bigGalleriesAreFast() {
+        Player alice = new Player("Alice");
+        List<GalleryEntry> all = new ArrayList<>();
+        for (int i = 0; i < 5000; i++) {
+            all.add(addPicture("picture " + i * 7919 % 5000, alice, i, false, "tag" + i % 300, "tag" + i % 7));
+            if (i % 5 == 0) {
+                time += 1_000_000_000;
+                alice.say(new Packets.Favorite(all.get(i).id(), true));
+            }
+        }
+
+        // The first rounds are slow, as Java still has to optimize the code
+        long best = Long.MAX_VALUE;
+        for (int round = 0; round < 30; round++) {
+            long start = System.nanoTime();
+            for (GallerySearch.Tab tab : GallerySearch.Tab.values()) {
+                for (GallerySearch.Sort sort : GallerySearch.Sort.values()) {
+                    server.gallery().search(alice.id, false, new GallerySearch("picture", tab, sort, ""), all.stream().map(GalleryEntry::id).toList());
+                    server.gallery().tags(alice.id, false, Packets.GalleryPage.MAX_TAGS);
+                }
+            }
+            best = Math.min(best, System.nanoTime() - start);
+        }
+        int searches = GallerySearch.Tab.values().length * GallerySearch.Sort.values().length;
+        System.out.println("Searching 5000 pictures takes " + best / searches / 1000 + " microseconds");
+        assertTrue(best / searches < 20_000_000);
+        assertEquals(List.of("picture 0", "picture 1", "picture 10"),
+                alice.search(GallerySearch.DEFAULT.withSort(GallerySearch.Sort.NAME)).subList(0, 3));
+        assertEquals((5000 + Packets.GalleryPage.SIZE - 1) / Packets.GalleryPage.SIZE, alice.page().pages());
+        // The one that was used most often goes first
+        assertEquals(Packets.GalleryPage.MAX_TAGS, alice.page().tags().size());
+        assertTrue(alice.page().tags().get(0).length() == 4);
+    }
+
     @Test
     void wandsChangePaintings() {
         Player alice = new Player("Alice");
@@ -1153,7 +1365,7 @@ class ServerTest {
 
         // Only the last one of many requests for a page is answered
         for (int i = 0; i < 1000; i++) {
-            player.say(new Packets.GalleryRequest("" + i, false, 0));
+            player.say(new Packets.GalleryRequest(GallerySearch.DEFAULT.withQuery("" + i), 0));
         }
         work();
         assertEquals(1, player.received.size());

@@ -16,7 +16,9 @@ import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.neoforge.client.ChunkRenderTypeSet;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
+import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.EntityRenderersEvent;
+import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
 import net.neoforged.neoforge.client.model.data.ModelData;
 import net.neoforged.neoforge.common.NeoForge;
 
@@ -30,7 +32,9 @@ public final class VividPaintingsNeoForgeClient {
         PaintingClient.start(new GameClient(VividPaintingsNeoForgeClient::blockLayer));
         modBus.addListener(EntityRenderersEvent.RegisterRenderers.class,
                 event -> event.registerEntityRenderer(Content.PAINTING_ENTITY, PaintingRenderer::new));
+        modBus.addListener(RegisterKeyMappingsEvent.class, event -> event.register(GameClient.MUTE_KEY));
         NeoForge.EVENT_BUS.addListener(ClientPlayerNetworkEvent.LoggingOut.class, event -> PaintingClient.disconnected());
+        NeoForge.EVENT_BUS.addListener(ClientTickEvent.Post.class, event -> GameClient.tick());
     }
 
     /**

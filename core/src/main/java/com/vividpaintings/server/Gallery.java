@@ -6,12 +6,12 @@ import com.vividpaintings.data.DataFormat;
 import com.vividpaintings.data.Json;
 import com.vividpaintings.data.Tree;
 import com.vividpaintings.painting.GalleryEntry;
+import com.vividpaintings.painting.GallerySearch;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -21,10 +21,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 
 public final class Gallery {
     private static final String KEY_ENTRIES = "Entries";
@@ -126,7 +128,7 @@ public final class Gallery {
     }
 
     /**
-     * A helper function to replace the file, if anything goes wrong the old one stays intact
+     * A helper function to replace the file
      */
     private void write(List<GalleryEntry> content) {
         List<Object> list = new ArrayList<>();
@@ -136,10 +138,7 @@ public final class Gallery {
         Tree tree = DataFormat.mark(new Tree()).put(KEY_ENTRIES, list);
 
         try {
-            Files.createDirectories(path.getParent());
-            Path temporary = path.resolveSibling(path.getFileName() + ".tmp");
-            Files.write(temporary, Json.write(tree).getBytes(StandardCharsets.UTF_8));
-            Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING);
+            Json.save(path, tree);
             failed = false;
         } catch (IOException e) {
             failed = true;
@@ -261,19 +260,62 @@ public final class Gallery {
     }
 
     /**
-     * Search the gallery, newest entries first
+     * Helper to check whether a player can find an entry in the gallery
+     * @param moderator Whether the player can see hidden entries of others
+     */
+    private static boolean isVisible(GalleryEntry entry, UUID viewer, boolean moderator) {
+        return !entry.hidden() || moderator || entry.owner().equals(viewer);
+    }
+
+    /**
+     * Search the gallery
      * @param viewer    The player who searches, hidden entries of others are left out
      * @param moderator Whether the player can see hidden entries
-     * @param mine      Whether to list only entries of the player
-     * @param query     Text to find in the name or owner, empty to find everything
+     * @param search    What to look for
+     * @param listed    The favorites or the recently used entries of the player in their own order, only used if the search needs them
      */
-    public List<GalleryEntry> search(UUID viewer, boolean moderator, boolean mine, String query) {
-        String text = query.strip().toLowerCase(Locale.ROOT);
-        return entries.values().stream()
-                .filter(entry -> entry.owner().equals(viewer) || !mine && (moderator || !entry.hidden()))
+    public List<GalleryEntry> search(UUID viewer, boolean moderator, GallerySearch search, List<UUID> listed) {
+        // 1. Where to look, the newest entries go first
+        Stream<GalleryEntry> found = switch (search.tab()) {
+            case ALL -> entries.values().stream().sorted(Comparator.comparingLong(GalleryEntry::created).reversed());
+            case MINE -> entries.values().stream().filter(entry -> entry.owner().equals(viewer))
+                    .sorted(Comparator.comparingLong(GalleryEntry::created).reversed());
+            // Some of them could have been deleted in the meantime
+            case FAVORITES, RECENT -> listed.stream().map(entries::get).filter(Objects::nonNull);
+        };
+
+        // 2. Leave out everything that does not match
+        String text = search.query().strip().toLowerCase(Locale.ROOT);
+        found = found.filter(entry -> isVisible(entry, viewer, moderator))
+                .filter(entry -> search.tag().isEmpty() || entry.tags().contains(search.tag()))
                 .filter(entry -> text.isEmpty() || entry.name().toLowerCase(Locale.ROOT).contains(text) ||
-                                 entry.ownerName().toLowerCase(Locale.ROOT).contains(text))
-                .sorted(Comparator.comparingLong(GalleryEntry::created).reversed())
-                .toList();
+                                 entry.ownerName().toLowerCase(Locale.ROOT).contains(text) ||
+                                 entry.tags().stream().anyMatch(tag -> tag.contains(text)));
+
+        // 3. Sort them, entries with the same name stay in the order from above
+        return (switch (search.sort()) {
+            case NEWEST -> found;
+            case NAME -> found.sorted(Comparator.comparing(GalleryEntry::name, String.CASE_INSENSITIVE_ORDER));
+            case UPLOADER -> found.sorted(Comparator.comparing(GalleryEntry::ownerName, String.CASE_INSENSITIVE_ORDER));
+        }).toList();
+    }
+
+    /**
+     * Get the tags of all entries a player can see, see `search`
+     * @param max The maximum number of tags
+     * @return    the tags, the most common ones first
+     */
+    public List<String> tags(UUID viewer, boolean moderator, int max) {
+        Map<String, Integer> counts = new HashMap<>();
+        for (GalleryEntry entry : entries.values()) {
+            // A tag must not tell anything about hidden pictures
+            if (!isVisible(entry, viewer, moderator)) continue;
+            for (String tag : entry.tags()) {
+                counts.merge(tag, 1, Integer::sum);
+            }
+        }
+        return counts.entrySet().stream()
+                .sorted(Map.Entry.<String, Integer>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey()))
+                .limit(max).map(Map.Entry::getKey).toList();
     }
 }

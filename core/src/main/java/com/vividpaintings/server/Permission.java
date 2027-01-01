@@ -11,7 +11,7 @@ public enum Permission {
     EDIT_OWN("edit.own"), // Change paintings that the player hung up
     EDIT_OTHERS("edit.others"), // Change paintings of other players
     DELETE_OTHERS("delete.others"), // Delete images of other players, everyone can delete their own ones
-    MODERATE("moderate"); // See hidden images of other players, and hide or show them
+    MODERATE("moderate"); // See hidden images of other players, hide or show them, and change their names and other information
 
     private final String path;
 

@@ -20,6 +20,7 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -358,7 +359,7 @@ public final class UploadManager {
         uploads.remove(user.id());
         GalleryEntry entry = new GalleryEntry(UUID.randomUUID(), start.artwork(), start.name().isEmpty() ? "?" : start.name(),
                 user.id(), Names.clean(user.name(), Names.MAX_PLAYER), start.hidden(), start.width(), start.height(),
-                System.currentTimeMillis(), start.fileSize(), start.previewSize());
+                Collections.emptyList(), System.currentTimeMillis(), start.fileSize(), start.previewSize());
         gallery.put(entry);
         user.send(Protocol.encode(new Packets.UploadResult(start.id(), Optional.of(entry), "")));
         VividPaintings.LOGGER.info("{} uploaded '{}' ({}x{})", entry.ownerName(), entry.name(), entry.artwork().width(), entry.artwork().height());

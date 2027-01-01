@@ -14,6 +14,7 @@ import com.vividpaintings.network.Packets;
 import com.vividpaintings.network.Protocol;
 import com.vividpaintings.painting.Artwork;
 import com.vividpaintings.painting.GalleryEntry;
+import com.vividpaintings.painting.GallerySearch;
 import com.vividpaintings.painting.PaintingData;
 import com.vividpaintings.painting.PaintingStyle;
 import com.vividpaintings.painting.Wand;
@@ -567,7 +568,7 @@ public final class ServerGameTest {
      * @return the entry if found, null if not
      */
     private static GalleryEntry find(ServerPlayer player) {
-        return PaintingServer.get().gallery().search(player.getUUID(), true, false, "game test").stream().findFirst().orElse(null);
+        return PaintingServer.get().gallery().search(player.getUUID(), true, GallerySearch.DEFAULT.withQuery("game test"), List.of()).stream().findFirst().orElse(null);
     }
 
     private static byte[] image() {

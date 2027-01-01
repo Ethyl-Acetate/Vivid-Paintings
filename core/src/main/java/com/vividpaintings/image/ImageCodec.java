@@ -6,14 +6,23 @@ import com.twelvemonkeys.imageio.plugins.webp.WebPImageReaderSpi;
 import java.awt.color.ColorSpace;
 import java.awt.image.BufferedImage;
 import java.awt.image.ColorConvertOp;
+import java.awt.image.DataBufferInt;
+import java.awt.image.DirectColorModel;
+import java.awt.image.Raster;
+import java.awt.image.WritableRaster;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.Iterator;
+import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
+import javax.imageio.ImageWriteParam;
+import javax.imageio.ImageWriter;
 import javax.imageio.stream.ImageInputStream;
+import javax.imageio.stream.ImageOutputStream;
 import javax.imageio.stream.MemoryCacheImageInputStream;
+import javax.imageio.stream.MemoryCacheImageOutputStream;
 
 public final class ImageCodec {
     // Created directly, as mod loaders hide our libraries from the lookup of `ImageIO`
@@ -126,6 +135,31 @@ public final class ImageCodec {
 
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         ImageIO.write(image, "png", out);
+        return out.toByteArray();
+    }
+
+    /**
+     * Encode pixels as a JPEG, which has no transparency
+     * @param quality From 1 to 100, a lower one creates a smaller file
+     */
+    public static byte[] encodeJpeg(PixelBuffer pixels, int quality) throws IOException {
+        // Use the pixels directly, a copy of a big image would need a lot of memory. The alpha channel is ignored
+        DirectColorModel colors = new DirectColorModel(24, 0xFF0000, 0xFF00, 0xFF);
+        DataBufferInt buffer = new DataBufferInt(pixels.pixels(), pixels.pixels().length);
+        WritableRaster raster = Raster.createPackedRaster(buffer, pixels.width(), pixels.height(), pixels.width(), colors.getMasks(), null);
+        BufferedImage image = new BufferedImage(colors, raster, false, null);
+
+        ImageWriter writer = ImageIO.getImageWritersByFormatName("jpeg").next();
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (ImageOutputStream stream = new MemoryCacheImageOutputStream(out)) {
+            ImageWriteParam param = writer.getDefaultWriteParam();
+            param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
+            param.setCompressionQuality(quality / 100f);
+            writer.setOutput(stream);
+            writer.write(null, new IIOImage(image, null, null), param);
+        } finally {
+            writer.dispose();
+        }
         return out.toByteArray();
     }
 

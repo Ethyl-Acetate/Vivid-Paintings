@@ -3,6 +3,7 @@ package com.vividpaintings.client;
 
 import com.vividpaintings.VividPaintings;
 import com.vividpaintings.client.gui.GalleryMenu;
+import com.vividpaintings.client.gui.MuteMenu;
 import com.vividpaintings.client.tile.ClientImages;
 import com.vividpaintings.network.Packet;
 import com.vividpaintings.network.Packets;
@@ -80,6 +81,14 @@ public final class PaintingClient {
     }
 
     /**
+     * Open the list of everything this player does not want to see
+     * @param painting The painting the player looks at, null if there is none
+     */
+    public static void openMuteMenu(ClientPainting painting) {
+        platform.open(new MuteMenu(painting, false));
+    }
+
+    /**
      * Grab a painting to move it, the place the player looks at stays below the crosshair
      * @param eye  Position of the eyes
      * @param look The direction the player looks to
@@ -112,8 +121,10 @@ public final class PaintingClient {
      */
     public static void disconnected() {
         platform.execute(() -> {
+            UploadBatch.reset();
             Uploader.reset();
             drag = null;
+            GalleryMenu.reset();
             ClientImages.get().clear();
         });
     }

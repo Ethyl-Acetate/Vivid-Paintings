@@ -106,11 +106,29 @@ public class MenuScreen extends Screen implements MenuHost {
         return true;
     }
 
+    /**
+     * Let the menu handle images from the clipboard, text boxes still get copied text
+     */
+    @Override
+    public boolean keyPressed(int key, int scanCode, int modifiers) {
+        if (isPaste(key)) {
+            String text = minecraft.keyboardHandler.getClipboard();
+            // Text boxes only understand text, everything else is for the menu
+            boolean typing = getFocused() instanceof EditBox box && box.canConsumeInput();
+            if (text.isEmpty() || !typing) {
+                menu.paste(text);
+                return true;
+            }
+        }
+        return super.keyPressed(key, scanCode, modifiers);
+    }
+
+    /**
+     * Let the menu handle all files that were dropped on the window
+     */
     @Override
     public void onFilesDrop(List<Path> paths) {
-        if (!paths.isEmpty()) {
-            menu.dropFile(paths.getFirst().toString());
-        }
+        menu.dropFiles(paths.stream().map(Path::toString).toList());
     }
 
     /**
@@ -213,21 +231,26 @@ public class MenuScreen extends Screen implements MenuHost {
         }
     }
 
+    /**
+     * Show the dialog of the operating system, in the background as it blocks until it is closed
+     */
     @Override
-    public void chooseFile(Text title, String[] patterns, Consumer<String> onChosen) {
+    public void chooseFiles(Text title, String[] patterns, Consumer<List<String>> onChosen) {
         String translated = GameCanvas.translate(title).getString();
         // The dialog blocks until it is closed, so it needs its own thread to not freeze the game
         Thread.ofPlatform().daemon().name("Vivid Paintings file dialog").start(() -> {
-            String file;
+            String files;
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 PointerBuffer pointers = stack.mallocPointer(patterns.length);
                 for (String pattern : patterns) {
                     pointers.put(stack.UTF8(pattern));
                 }
-                file = TinyFileDialogs.tinyfd_openFileDialog(translated, null, pointers.flip(), null, false);
+                files = TinyFileDialogs.tinyfd_openFileDialog(translated, null, pointers.flip(), null, true);
             }
-            if (file != null) {
-                minecraft.execute(() -> onChosen.accept(file));
+            if (files != null) {
+                // This is how the library separates several files
+                List<String> paths = List.of(files.split("\\|"));
+                minecraft.execute(() -> onChosen.accept(paths));
             }
         });
     }

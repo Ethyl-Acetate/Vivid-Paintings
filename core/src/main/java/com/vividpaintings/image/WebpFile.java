@@ -35,6 +35,24 @@ final class WebpFile {
     }
 
     /**
+     * Check whether a file stores its pixels without any loss
+     * @param file A file that was already cleaned
+     */
+    static boolean isLossless(byte[] file) {
+        ByteBuffer in = ByteBuffer.wrap(file).order(ByteOrder.LITTLE_ENDIAN);
+        int pos = 12;
+        while (pos + 8 <= file.length) {
+            String type = new String(file, pos, 4, StandardCharsets.US_ASCII);
+            if (type.equals("VP8L")) return true;
+            if (type.equals("VP8 ")) return false;
+            // Chunks are padded to an even size
+            int size = in.getInt(pos + 4);
+            pos += 8 + size + (size & 1);
+        }
+        return false;
+    }
+
+    /**
      * Keep only the chunks that are needed to show the image
      */
     static ImageFile.Content analyze(byte[] file) throws IOException {
