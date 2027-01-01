@@ -6,7 +6,7 @@
   "environment": "*",
   "entrypoints": {
     "client": ["com.vividpaintings.selftest.fabric.SelfTestFabric"],
-    "fabric-gametest": ["com.vividpaintings.selftest.ServerGameTest"]
+    "fabric-gametest": ["com.vividpaintings.selftest.ServerGameTest", "com.vividpaintings.selftest.fabric.PermissionGameTest"]
   },
   "depends": {
     "vividpaintings": "*"

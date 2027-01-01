@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "equipment",
+  "ingredients": [
+    { "item": "vividpaintings:painting" },
+    { "item": "minecraft:stick" }
+  ],
+  "result": { "id": "vividpaintings:wand", "count": 1 }
+}

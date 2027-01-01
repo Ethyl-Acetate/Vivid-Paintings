@@ -62,6 +62,7 @@ loom {
             configName = 'Fabric Self Test'
             runDir 'runs/selftest'
             source sourceSets.selftest
+            vmArg "-javaagent:${testWindowJar}"
             // `images` has to contain the test images, screenshots are written to `output`
             property 'vividpaintings.images', project.file('runs/selftest/images').path
             property 'vividpaintings.output', project.file('runs/selftest/output').path

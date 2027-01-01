@@ -38,7 +38,7 @@ class DataTest {
             "minecraft:gold_block", "minecraft:stone", PaintingStyle.Glow.LIGHT, true, true, PaintingStyle.Filter.SMOOTH);
 
     private static final PaintingState STATE = new PaintingState(new PaintingData(ARTWORK, STYLE,
-            EnumSet.of(PaintingData.Upgrade.STURDY, PaintingData.Upgrade.SLIDESHOW), new UUID(1, 2), "Steve"), Side.DOWN, Side.EAST);
+            EnumSet.of(PaintingData.Upgrade.STURDY, PaintingData.Upgrade.GLOWING), new UUID(1, 2), "Steve"), Side.DOWN, Side.EAST);
 
     private static final GalleryEntry ENTRY = new GalleryEntry(new UUID(3, 4), ARTWORK, "日落 \"1\"", new UUID(5, 6), "Alex", true, 4, 3,
             1234567890123L, 5_000_000, 6000);
@@ -93,7 +93,8 @@ class DataTest {
         return List.of(new Packets.UploadProgress(5, 300), new Packets.UploadResult(5, Optional.of(ENTRY), ""),
                 new Packets.UploadResult(5, Optional.empty(), "quota"), new Packets.FileGone(ARTWORK.preview()),
                 new Packets.PaintingEdited(7, BLOCK, ARTWORK, STYLE),
-                new Packets.GalleryPage(List.of(ENTRY, ENTRY), 1, 2, true, false, new ImageLimits(8192, 50_000_000, 1 << 26)));
+                new Packets.GalleryPage(List.of(ENTRY, ENTRY), 1, 2, true, false, true, new ImageLimits(8192, 50_000_000, 1 << 26)),
+                new Packets.OpenMenu(-7));
     }
 
     @Test

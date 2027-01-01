@@ -60,6 +60,7 @@ final class SpaceFinder {
     private final int offsetX;
     private final int offsetY;
     private final int maxSteps;
+    private final boolean placed;
 
     private final Side right;
     private final Side top;
@@ -82,12 +83,13 @@ final class SpaceFinder {
      * Constructor
      * <br>Looks at the blocks behind the painting, see `find` for the parameters
      */
-    private SpaceFinder(WorldPainting painting, PaintingState state, int offsetX, int offsetY, int maxSteps) {
+    private SpaceFinder(WorldPainting painting, PaintingState state, int offsetX, int offsetY, int maxSteps, boolean placed) {
         this.painting = painting;
         this.wanted = state.withStyle(state.style().withOffset(0, 0));
         this.offsetX = offsetX;
         this.offsetY = offsetY;
         this.maxSteps = maxSteps;
+        this.placed = placed;
         this.right = state.right();
         this.top = state.top();
 
@@ -121,14 +123,15 @@ final class SpaceFinder {
      * @param state    How it should look, its offset is ignored
      * @param offsetX  Where the search starts, in steps from the block it hangs on right now. It can be any distance
      * @param maxSteps How far it can be moved in each direction, 0 to only check this place
+     * @param placed   Whether the painting already hangs there, and is not only about to be hung up
      */
-    static Result find(WorldPainting painting, PaintingState state, int offsetX, int offsetY, int maxSteps) {
-        return new SpaceFinder(painting, state, offsetX, offsetY, maxSteps).search();
+    static Result find(WorldPainting painting, PaintingState state, int offsetX, int offsetY, int maxSteps, boolean placed) {
+        return new SpaceFinder(painting, state, offsetX, offsetY, maxSteps, placed).search();
     }
 
     private Result search() {
         // 1. Without any change of its shape the painting just stays where it is
-        if (shape.isSame(PaintingShape.of(painting.state(), painting.block()))) {
+        if (placed && shape.isSame(PaintingShape.of(painting.state(), painting.block()))) {
             return new Result(placeAt(0, 0, 0, 0), null);
         }
 

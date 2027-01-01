@@ -1,0 +1,30 @@
+plugins {
+    id 'com.gradleup.shadow' version '8.3.10'
+}
+
+// A Java agent for the automatic in-game checks of all Minecraft versions, only used in development.
+// It keeps the window of the game from taking the focus and the mouse, so the computer can still be used meanwhile
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(21)
+}
+
+dependencies {
+    implementation "org.ow2.asm:asm:${asm_version}"
+}
+
+compileJava {
+    // Old Minecraft versions run on Java 8
+    options.release = 8
+    options.compilerArgs << '-Xlint:-options'
+}
+
+shadowJar {
+    archiveFileName = 'testwindow.jar'
+    // The game brings its own version
+    relocate 'org.objectweb.asm', 'com.vividpaintings.testwindow.asm'
+    exclude 'module-info.class', 'META-INF/versions/**', 'META-INF/maven/**'
+    manifest {
+        attributes 'Premain-Class': 'com.vividpaintings.testwindow.WindowAgent'
+    }
+}

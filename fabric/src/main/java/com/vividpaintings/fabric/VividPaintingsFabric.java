@@ -3,9 +3,11 @@ package com.vividpaintings.fabric;
 
 import com.vividpaintings.Content;
 import com.vividpaintings.Platform;
+import com.vividpaintings.VividPaintings;
 import com.vividpaintings.network.Network;
 import com.vividpaintings.server.GameServer;
 import com.vividpaintings.server.PaintingServer;
+import com.vividpaintings.server.Permission;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
@@ -48,17 +50,30 @@ public final class VividPaintingsFabric implements ModInitializer {
             // Every other result means that a mod stopped the interaction
             return UseEntityCallback.EVENT.invoker().interact(player, player.level(), InteractionHand.MAIN_HAND, entity, null) == InteractionResult.PASS;
         }
+
+        /**
+         * Ask the permission mod if there is one
+         */
+        @Override
+        public boolean hasPermission(ServerPlayer player, Permission permission) {
+            return FabricPermissions.get(player, VividPaintings.MOD_ID + "." + permission.path()).orElseGet(() -> Platform.hasLevel(player, permission));
+        }
     }
 
     @Override
     public void onInitialize() {
         Platform.start(new FabricPlatform(), FabricLoader.getInstance().getConfigDir());
 
-        // Item and entity
+        // Items, entity and recipes
+        Registry.register(BuiltInRegistries.DATA_COMPONENT_TYPE, Content.PAINTING_ID, Content.PAINTING_DATA);
+        Registry.register(BuiltInRegistries.DATA_COMPONENT_TYPE, Content.WAND_ID, Content.WAND_DATA);
         Registry.register(BuiltInRegistries.ITEM, Content.PAINTING_ID, Content.paintingItem());
+        Registry.register(BuiltInRegistries.ITEM, Content.WAND_ID, Content.wandItem());
         Registry.register(BuiltInRegistries.ENTITY_TYPE, Content.PAINTING_ID, Content.PAINTING_ENTITY);
+        Registry.register(BuiltInRegistries.RECIPE_SERIALIZER, Content.COPY_RECIPE_ID, Content.COPY_RECIPE);
+        Registry.register(BuiltInRegistries.RECIPE_SERIALIZER, Content.UPGRADE_RECIPE_ID, Content.UPGRADE_RECIPE);
         ItemGroupEvents.modifyEntriesEvent(CreativeModeTabs.FUNCTIONAL_BLOCKS)
-                .register(entries -> entries.addAfter(Items.PAINTING, Content.paintingItem()));
+                .register(entries -> entries.addAfter(Items.PAINTING, Content.paintingItem(), Content.wandItem()));
 
         // Network, Fabric calls all handlers on the main thread
         PayloadTypeRegistry.playC2S().register(Network.ToServer.TYPE, Network.ToServer.CODEC);

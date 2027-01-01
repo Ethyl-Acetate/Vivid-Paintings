@@ -20,7 +20,13 @@ subprojects {
 
 // `core` holds everything that is the same for all Minecraft versions.
 // It is compiled directly into every jar, so there is no separate core jar
-configure(subprojects.findAll { it.name != 'core' }) {
+configure(subprojects.findAll { it.name !in ['core', 'testwindow'] }) {
+    // The automatic checks of all versions start the game with this
+    ext.testWindowJar = project(':testwindow').file('build/libs/testwindow.jar').path
+    tasks.matching { it.name in ['runSelftest', 'runObfClient'] }.configureEach {
+        dependsOn ':testwindow:shadowJar'
+    }
+
     sourceSets.main {
         java.srcDir rootProject.file('core/src/main/java')
         resources.srcDir rootProject.file('core/src/main/resources')

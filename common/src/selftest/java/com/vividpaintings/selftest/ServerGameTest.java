@@ -1,8 +1,11 @@
 // `ServerGameTest.java`: Uploads an image and hangs it up on a server without any client classes
 package com.vividpaintings.selftest;
 
+import com.vividpaintings.Content;
 import com.vividpaintings.entity.BigPaintings;
 import com.vividpaintings.entity.PaintingEntity;
+import com.vividpaintings.entity.PaintingItem;
+import com.vividpaintings.entity.WandItem;
 import com.vividpaintings.image.Hash;
 import com.vividpaintings.image.ImageCodec;
 import com.vividpaintings.image.PixelBuffer;
@@ -11,7 +14,9 @@ import com.vividpaintings.network.Packets;
 import com.vividpaintings.network.Protocol;
 import com.vividpaintings.painting.Artwork;
 import com.vividpaintings.painting.GalleryEntry;
+import com.vividpaintings.painting.PaintingData;
 import com.vividpaintings.painting.PaintingStyle;
+import com.vividpaintings.painting.Wand;
 import com.vividpaintings.server.GameServer;
 import com.vividpaintings.server.GameUser;
 import com.vividpaintings.server.PaintingServer;
@@ -23,11 +28,24 @@ import net.minecraft.gametest.framework.TestFunction;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.players.ServerOpListEntry;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.projectile.Arrow;
+import net.minecraft.world.inventory.ClickType;
+import net.minecraft.world.inventory.ContainerLevelAccess;
+import net.minecraft.world.inventory.CraftingMenu;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.entity.EntityTypeTest;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 
 import java.io.IOException;
@@ -59,7 +77,11 @@ public final class ServerGameTest {
         return List.of(
                 new TestFunction("vividpaintings", "vividpaintings.server", "vividpaintings_selftest:empty", TIMEOUT, 0, true, ServerGameTest::play),
                 new TestFunction("vividpaintings_big", "vividpaintings.big", "vividpaintings_selftest:empty", TIMEOUT, 0, true, ServerGameTest::big),
-                new TestFunction("vividpaintings_move", "vividpaintings.move", "vividpaintings_selftest:empty", TIMEOUT, 0, true, ServerGameTest::move));
+                new TestFunction("vividpaintings_move", "vividpaintings.move", "vividpaintings_selftest:empty", TIMEOUT, 0, true, ServerGameTest::move),
+                new TestFunction("vividpaintings_items", "vividpaintings.items", "vividpaintings_selftest:empty", TIMEOUT, 0, true, ServerGameTest::items),
+                new TestFunction("vividpaintings_crafting", "vividpaintings.crafting", "vividpaintings_selftest:empty", TIMEOUT, 0, true, ServerGameTest::crafting),
+                new TestFunction("vividpaintings_sturdy", "vividpaintings.sturdy", "vividpaintings_selftest:empty", TIMEOUT, 0, true, ServerGameTest::sturdy),
+                new TestFunction("vividpaintings_wand", "vividpaintings.wand", "vividpaintings_selftest:empty", TIMEOUT, 0, true, ServerGameTest::wand));
     }
 
     private static void play(GameTestHelper helper) {
@@ -75,6 +97,7 @@ public final class ServerGameTest {
             BlockPos wall = helper.absolutePos(new BlockPos(2, 2, 1));
             helper.getLevel().setBlockAndUpdate(wall, Blocks.STONE.defaultBlockState());
             PaintingEntity created = new PaintingEntity(helper.getLevel(), wall.south(), Direction.SOUTH, Direction.UP);
+            own(created, player);
             helper.assertTrue(created.survives() && helper.getLevel().addFreshEntity(created), "The painting can not be placed");
             painting.set(created);
             player.moveTo(wall.getX() + 0.5, wall.getY() - 1, wall.getZ() + 3);
@@ -115,7 +138,7 @@ public final class ServerGameTest {
         ServerPlayer player = helper.makeMockServerPlayerInLevel();
         // High enough that nothing else is there, and that it crosses sections in both directions
         BlockPos center = helper.absolutePos(new BlockPos(2, 40, 2));
-        PaintingEntity big = hangUp(helper, center);
+        PaintingEntity big = hangUp(helper, center, player);
         player.moveTo(center.getX(), center.getY(), center.getZ() + 3);
         AABB small = big.getBoundingBox();
         helper.assertTrue(BigPaintings.of(level).isEmpty(), "A small painting is treated like a big one");
@@ -148,7 +171,7 @@ public final class ServerGameTest {
         int edge = (int) Math.floor(box.minX);
         BlockPos covered = new BlockPos(edge, (int) Math.floor(box.minY), center.getZ());
         helper.assertTrue(!create(helper, covered).survives(), "A painting can cover a big one");
-        PaintingEntity neighbor = hangUp(helper, covered.west());
+        PaintingEntity neighbor = hangUp(helper, covered.west(), player);
 
         // Both of them are in this area, but the caller can ask for only one
         for (int max = 1; max <= 2; max++) {
@@ -187,7 +210,7 @@ public final class ServerGameTest {
         ServerPlayer player = helper.makeMockServerPlayerInLevel();
         // 1. Hang it up at a wall that is 4 blocks wide
         BlockPos start = helper.absolutePos(new BlockPos(2, 40, 2));
-        PaintingEntity painting = hangUp(helper, start);
+        PaintingEntity painting = hangUp(helper, start, player);
         for (int i = 1; i <= 3; i++) {
             level.setBlockAndUpdate(start.north().east(i), Blocks.STONE.defaultBlockState());
         }
@@ -220,6 +243,301 @@ public final class ServerGameTest {
     }
 
     /**
+     * Check what is left of a painting after hanging it up and breaking it in different ways
+     */
+    private static void items(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ServerPlayer player = helper.makeMockServerPlayerInLevel();
+        player.setGameMode(GameType.SURVIVAL);
+        BlockPos pos = helper.absolutePos(new BlockPos(2, 40, 2));
+        player.moveTo(pos.getX(), pos.getY(), pos.getZ() + 3);
+        for (int x = -3; x <= 3; x++) {
+            for (int y = -3; y <= 3; y++) {
+                level.setBlockAndUpdate(pos.offset(x, y, -1), Blocks.STONE.defaultBlockState());
+            }
+        }
+
+        for (boolean sneaking : new boolean[]{false, true}) {
+            // 1. Hang up one of two paintings
+            ItemStack stack = PaintingItem.stackOf(content());
+            stack.setCount(2);
+            player.setItemInHand(InteractionHand.MAIN_HAND, stack);
+            player.setShiftKeyDown(false);
+            clickBlock(player, pos.north());
+            List<PaintingEntity> found = level.getEntitiesOfClass(PaintingEntity.class, new AABB(pos).inflate(8));
+            helper.assertTrue(found.size() == 1 && player.getMainHandItem().getCount() == 1, "The painting was not hung up");
+            PaintingEntity painting = found.getFirst();
+            helper.assertTrue(painting.state().data().equals(content().withOwner(player.getUUID(), player.getGameProfile().getName())), "The painting has another content");
+
+            // 2. There is no space for the second one. It is too big to avoid the first one
+            player.setItemInHand(InteractionHand.MAIN_HAND, PaintingItem.stackOf(content().withStyle(content().style().withSize(7, 7))));
+            clickBlock(player, pos.north().east());
+            helper.assertTrue(player.getMainHandItem().getCount() == 1, "The item got lost although there is no space");
+            helper.assertTrue(level.getEntitiesOfClass(PaintingEntity.class, new AABB(pos).inflate(8)).size() == 1, "The second painting covers the first one");
+
+            // 3. Creative mode always gets everything
+            helper.assertTrue(ItemStack.matches(painting.getPickResult(), PaintingItem.stackOf(content())), "The picked item is different");
+
+            // 4. Break it
+            player.setShiftKeyDown(sneaking);
+            player.attack(painting);
+            ItemStack expected = PaintingItem.stackOf(sneaking ? content() : content().asItem(false));
+            ItemStack dropped = takeDrop(helper, pos);
+            helper.assertTrue(painting.isRemoved() && ItemStack.matches(dropped, expected), "Wrong item after breaking it, sneaking: " + sneaking);
+
+            // 5. The item can be saved
+            ItemStack loaded = ItemStack.parseOptional(level.registryAccess(), (CompoundTag) dropped.save(level.registryAccess()));
+            helper.assertTrue(ItemStack.matches(dropped, loaded), "The item is different after loading");
+        }
+
+        // 6. A painting without anything special is the same as a new one
+        PaintingEntity blank = hangUp(helper, pos, player);
+        player.attack(blank);
+        helper.assertTrue(ItemStack.matches(takeDrop(helper, pos), new ItemStack(Content.paintingItem())), "Blank paintings can not be stacked");
+        leave(player);
+        helper.succeed();
+    }
+
+    /**
+     * Craft everything at a real crafting table, nothing may be created or lost
+     */
+    private static void crafting(GameTestHelper helper) {
+        ServerPlayer player = helper.makeMockServerPlayerInLevel();
+        ItemStack blank = new ItemStack(Content.paintingItem());
+        ItemStack full = PaintingItem.stackOf(content());
+        PaintingData.Upgrade sturdy = PaintingData.Upgrade.STURDY;
+        PaintingData.Upgrade glowing = PaintingData.Upgrade.GLOWING;
+
+        // 1. Upgrades keep the content, and can be combined
+        PaintingData plain = PaintingData.DEFAULT.withContentOf(content());
+        ItemStack once = craft(helper, player, List.of(PaintingItem.stackOf(plain), new ItemStack(Items.IRON_INGOT)), List.of());
+        helper.assertTrue(PaintingItem.dataOf(once).equals(plain.withUpgrade(sturdy)), "Wrong result with an iron ingot");
+        ItemStack twice = craft(helper, player, List.of(new ItemStack(Items.GLOWSTONE_DUST), once), List.of());
+        helper.assertTrue(PaintingItem.dataOf(twice).equals(plain.withUpgrade(sturdy).withUpgrade(glowing)), "Wrong result with glowstone dust");
+        // The same upgrade again would waste the material
+        helper.assertTrue(craft(helper, player, List.of(twice, new ItemStack(Items.IRON_INGOT)), null).isEmpty(), "An upgrade can be added twice");
+
+        // 2. Copy the content, the original stays there. Without the upgrade the copy does not glow
+        ItemStack copy = craft(helper, player, List.of(full, blank), List.of(full));
+        helper.assertTrue(PaintingItem.dataOf(copy).equals(plain), "Wrong copy");
+        helper.assertTrue(PaintingItem.dataOf(copy).style().glow() == PaintingStyle.Glow.OFF, "The copy glows without the upgrade");
+        ItemStack upgraded = craft(helper, player, List.of(PaintingItem.stackOf(PaintingData.DEFAULT.withUpgrade(glowing)), full), List.of(full));
+        helper.assertTrue(PaintingItem.dataOf(upgraded).equals(PaintingData.DEFAULT.withUpgrade(glowing).withContentOf(content())), "Wrong copy with an upgrade");
+        // The original can also be a stack
+        craft(helper, player, List.of(full.copyWithCount(5), blank), List.of(full.copyWithCount(5)));
+
+        // 3. Everything else that looks similar
+        for (List<ItemStack> wrong : List.of(List.of(blank, blank), List.of(full, full), List.of(full, blank, blank), List.of(full), List.of(full, blank, new ItemStack(Items.STICK)))) {
+            helper.assertTrue(craft(helper, player, wrong, null).isEmpty(), "There is a result for " + wrong);
+        }
+
+        // 4. The wand
+        helper.assertTrue(craft(helper, player, List.of(new ItemStack(Items.STICK), blank), List.of()).is(Content.wandItem()), "The wand can not be crafted");
+        leave(player);
+        helper.succeed();
+    }
+
+    /**
+     * Craft something
+     * @param items    What is put into the grid
+     * @param expected What has to be left in the grid, null if it must not be possible at all
+     * @return         the result, an empty stack if there is none
+     */
+    private static ItemStack craft(GameTestHelper helper, ServerPlayer player, List<ItemStack> items, List<ItemStack> expected) {
+        CraftingMenu menu = new CraftingMenu(1, player.getInventory(), ContainerLevelAccess.create(helper.getLevel(), player.blockPosition()));
+        for (int i = 0; i < items.size(); i++) {
+            // Not in the same order as in the recipe, and with a gap
+            menu.getSlot(1 + i * 2).set(items.get(i).copy());
+        }
+        ItemStack shown = menu.getSlot(0).getItem().copy();
+        if (expected == null) return shown;
+
+        menu.clicked(0, 0, ClickType.PICKUP, player);
+        ItemStack result = menu.getCarried().copy();
+        helper.assertTrue(result.getCount() == 1 && ItemStack.matches(shown, result), "The result is not what was shown for " + items);
+        List<ItemStack> left = menu.slots.subList(1, 10).stream().map(slot -> slot.getItem().copy()).filter(stack -> !stack.isEmpty()).toList();
+        helper.assertTrue(ItemStack.listMatches(left, expected), "Wrong items are left in the grid: " + left);
+        return result;
+    }
+
+    /**
+     * Check what happens to paintings with and without the upgrade when something hits them
+     */
+    private static void sturdy(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ServerPlayer player = helper.makeMockServerPlayerInLevel();
+        BlockPos pos = helper.absolutePos(new BlockPos(2, 40, 2));
+        // 1. An arrow and an explosion that leaves all blocks intact
+        for (boolean upgraded : new boolean[]{false, true}) {
+            for (boolean arrow : new boolean[]{false, true}) {
+                PaintingEntity painting = hangUp(helper, pos, player);
+                if (upgraded) {
+                    painting.setState(painting.state().withData(painting.state().data().withUpgrade(PaintingData.Upgrade.STURDY)));
+                }
+                if (arrow) {
+                    Arrow projectile = new Arrow(EntityType.ARROW, level);
+                    painting.hurt(level.damageSources().arrow(projectile, null), 2);
+                } else {
+                    level.explode(null, pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 1.5, 3, Level.ExplosionInteraction.NONE);
+                }
+                helper.assertTrue(painting.isRemoved() != upgraded, "Wrong effect of " + (arrow ? "an arrow" : "an explosion") + ", upgraded: " + upgraded);
+                painting.discard();
+                takeDrop(helper, pos);
+            }
+        }
+
+        // 2. Players can still break it, and it needs its wall
+        PaintingEntity first = hangUp(helper, pos, player);
+        first.setState(first.state().withData(content()));
+        player.attack(first);
+        helper.assertTrue(first.isRemoved(), "Players can not break a sturdy painting");
+        takeDrop(helper, pos);
+        PaintingEntity second = hangUp(helper, pos, player);
+        second.setState(second.state().withData(content()));
+        level.removeBlock(pos.north(), false);
+        helper.startSequence().thenWaitUntil(() -> helper.assertTrue(second.isRemoved(), "The painting hangs in the air")).thenExecute(() -> {
+            helper.assertTrue(ItemStack.matches(takeDrop(helper, pos), PaintingItem.stackOf(content().asItem(false))), "Wrong item after the wall is gone");
+            leave(player);
+        }).thenSucceed();
+    }
+
+    /**
+     * Use all modes of the wand with real clicks, with and without permission
+     */
+    private static void wand(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ServerPlayer owner = helper.makeMockServerPlayerInLevel();
+        ServerPlayer guest = helper.makeMockServerPlayerInLevel();
+        BlockPos pos = helper.absolutePos(new BlockPos(2, 40, 2));
+        PaintingEntity source = hangUp(helper, pos, owner);
+        PaintingEntity target = hangUp(helper, pos.east(6), owner);
+        source.setState(source.state().withData(content().withOwner(owner.getUUID(), "owner")));
+        PaintingData before = target.state().data();
+        for (ServerPlayer player : List.of(owner, guest)) {
+            player.moveTo(pos.getX() + 3, pos.getY(), pos.getZ() + 2);
+            player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Content.wandItem()));
+        }
+
+        // 1. The guest can copy it, but not change anything
+        guest.interactOn(source, InteractionHand.MAIN_HAND);
+        helper.assertTrue(wandOf(guest).hasCopied(), "The painting was not copied");
+        guest.interactOn(target, InteractionHand.MAIN_HAND);
+        for (Wand.Mode mode : Wand.Mode.values()) {
+            switchTo(helper, guest, mode);
+            clickBlock(guest, pos.north());
+            guest.interactOn(target, InteractionHand.MAIN_HAND);
+            guest.stopUsingItem();
+        }
+        send(guest, new Packets.EditPainting(1, target.getId(), target.block(), Optional.empty(), PaintingStyle.DEFAULT.withSize(2, 2), false));
+        helper.assertTrue(target.state().data().equals(before), "Someone else can change the painting");
+
+        // 2. Moderators can
+        guest.server.getPlayerList().getOps().add(new ServerOpListEntry(guest.getGameProfile(), 2, false));
+        switchTo(helper, guest, Wand.Mode.COPY);
+        guest.interactOn(target, InteractionHand.MAIN_HAND);
+        guest.server.getPlayerList().getOps().remove(guest.getGameProfile());
+        helper.assertTrue(target.state().artwork().equals(content().artwork()), "Moderators can not change the painting");
+        helper.assertTrue(target.state().data().owner().equals(owner.getUUID()) && target.state().data().upgrades().isEmpty(), "More than the content was copied");
+
+        // 3. Everything else as the owner
+        switchTo(helper, owner, Wand.Mode.ROTATE);
+        owner.interactOn(target, InteractionHand.MAIN_HAND);
+        switchTo(helper, owner, Wand.Mode.MIRROR);
+        owner.interactOn(target, InteractionHand.MAIN_HAND);
+        switchTo(helper, owner, Wand.Mode.FRAME);
+        clickBlock(owner, pos.north());
+        owner.interactOn(target, InteractionHand.MAIN_HAND);
+        switchTo(helper, owner, Wand.Mode.BACKGROUND);
+        clickAir(owner);
+        owner.interactOn(target, InteractionHand.MAIN_HAND);
+        PaintingStyle style = target.state().style();
+        helper.assertTrue(style.rotation() == 1 && style.mirror() == PaintingStyle.Mirroring.HORIZONTAL && style.frame().equals("minecraft:stone") &&
+                          style.background().equals(PaintingStyle.TRANSPARENT), "The wand made wrong changes: " + style);
+        switchTo(helper, owner, Wand.Mode.MOVE);
+        owner.interactOn(target, InteractionHand.MAIN_HAND);
+        helper.assertTrue(owner.isUsingItem(), "The painting can not be dragged");
+        owner.stopUsingItem();
+
+        // 4. The wand remembers everything when it is saved
+        ItemStack stack = owner.getMainHandItem();
+        ItemStack loaded = ItemStack.parseOptional(level.registryAccess(), (CompoundTag) stack.save(level.registryAccess()));
+        helper.assertTrue(ItemStack.matches(stack, loaded), "The wand is different after loading");
+        source.discard();
+        target.discard();
+        leave(owner);
+        leave(guest);
+        helper.succeed();
+    }
+
+    /**
+     * Helper to get the data of the wand in the main hand
+     */
+    private static Wand wandOf(ServerPlayer player) {
+        return WandItem.dataOf(player.getMainHandItem());
+    }
+
+    /**
+     * Sneak and click into the air until the wand has a certain mode
+     */
+    private static void switchTo(GameTestHelper helper, ServerPlayer player, Wand.Mode mode) {
+        player.setShiftKeyDown(true);
+        for (int i = 0; i < Wand.Mode.values().length && wandOf(player).mode() != mode; i++) {
+            clickAir(player);
+        }
+        player.setShiftKeyDown(false);
+        helper.assertTrue(wandOf(player).mode() == mode, "The wand can not be switched to " + mode);
+    }
+
+    /**
+     * Helper to right click into the air
+     */
+    private static void clickAir(ServerPlayer player) {
+        player.gameMode.useItem(player, player.level(), player.getMainHandItem(), InteractionHand.MAIN_HAND);
+    }
+
+    /**
+     * Right click the south side of a block
+     */
+    private static void clickBlock(ServerPlayer player, BlockPos block) {
+        BlockHitResult hit = new BlockHitResult(Vec3.atCenterOf(block).add(0, 0, 0.5), Direction.SOUTH, block, false);
+        player.gameMode.useItemOn(player, player.level(), player.getMainHandItem(), InteractionHand.MAIN_HAND, hit);
+    }
+
+    /**
+     * Get a painting item with an image, a style and all upgrades that exist so far
+     */
+    private static PaintingData content() {
+        return PaintingData.DEFAULT.withUpgrade(PaintingData.Upgrade.STURDY).withUpgrade(PaintingData.Upgrade.GLOWING)
+                .withArtwork(new Artwork(Hash.of(new byte[1]), "", 300, 200, true))
+                .withStyle(PaintingStyle.DEFAULT.withSize(3, 2).withGlow(PaintingStyle.Glow.IMAGE).withBackground(PaintingStyle.BLACK));
+    }
+
+    /**
+     * Helper to find the only item on the ground, and to remove it
+     * @return the item, an empty stack if there are none or too many
+     */
+    private static ItemStack takeDrop(GameTestHelper helper, BlockPos pos) {
+        List<ItemEntity> items = helper.getLevel().getEntitiesOfClass(ItemEntity.class, new AABB(pos).inflate(8));
+        items.forEach(Entity::discard);
+        return items.size() == 1 ? items.getFirst().getItem() : ItemStack.EMPTY;
+    }
+
+    /**
+     * Players stay on the server after a test, so at least let them forget everything
+     */
+    private static void leave(ServerPlayer player) {
+        player.getInventory().clearContent();
+        PaintingServer.get().playerLeft(player.getUUID());
+    }
+
+    /**
+     * Helper to change the owner of a painting
+     */
+    private static void own(PaintingEntity painting, Player owner) {
+        painting.setState(painting.state().withData(painting.state().data().withOwner(owner.getUUID(), owner.getGameProfile().getName())));
+    }
+
+    /**
      * Helper to create a painting and the block behind it, without adding it to the world
      */
     private static PaintingEntity create(GameTestHelper helper, BlockPos pos) {
@@ -227,8 +545,12 @@ public final class ServerGameTest {
         return new PaintingEntity(helper.getLevel(), pos, Direction.SOUTH, Direction.UP);
     }
 
-    private static PaintingEntity hangUp(GameTestHelper helper, BlockPos pos) {
+    /**
+     * Helper to add a painting that belongs to a player
+     */
+    private static PaintingEntity hangUp(GameTestHelper helper, BlockPos pos, Player owner) {
         PaintingEntity painting = create(helper, pos);
+        own(painting, owner);
         helper.assertTrue(painting.survives() && helper.getLevel().addFreshEntity(painting), "The painting can not be placed at " + pos);
         return painting;
     }

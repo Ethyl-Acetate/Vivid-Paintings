@@ -5,7 +5,7 @@ Minecraft 模组：上传自己的图片并挂在墙上。
 ## 玩法
 
 - 合成：`画 + 纸`（无序），或在创造模式的“功能方块”里拿取。
-- 放到墙、地板或天花板上，右键打开画廊。
+- 放到墙、地板或天花板上，右键打开画廊。挂画的人是所有者，只有所有者和管理员可以修改这幅画，其他人只能看和破坏。
 - 上传：把文件拖进窗口、点“选择文件”，或粘贴路径 / 网址。支持 PNG、JPEG、WebP；BMP 和 GIF（只取第一帧）会转成无损 PNG。
 - 画廊里左键使用图片，右键查看大图、隐藏或删除。
 - “外观”里可以调整：
@@ -13,13 +13,50 @@ Minecraft 模组：上传自己的图片并挂在墙上。
   - 对齐方式：保持图片比例，或者用拉伸、填充、裁剪占满整数格
   - 旋转和翻转，只影响这幅画，不修改图片文件
   - 画框和背景：可以用任意方块，包括其他模组的
-  - 发光、贴纸模式、贴纸背面可见，以及贴近看时像素是锐利还是平滑
+  - 发光（需要“发光”升级）、贴纸模式、贴纸背面可见，以及贴近看时像素是锐利还是平滑
 - 画挂在离它中心最近的实心方块上，这个方块被破坏时画会掉落。移动画时会自动更换。
 - 潜行右键会穿过画，作用于后面的方块。例如空手潜行右键，可以打开藏在画后面的箱子。
+- 普通破坏会掉落不带图片的画。潜行破坏，或在创造模式下用鼠标中键选取，可以保留图片和样式。升级总是保留。
+
+### 合成
+
+都是无序合成。
+
+| 产物 | 材料 | 效果 |
+| --- | --- | --- |
+| 复制内容 | 有内容的图片画 + 空白图片画 | 空白画得到相同的图片和样式，原来的画留在合成格里。升级不会被复制 |
+| “坚固”升级 | 图片画 + 铁锭 | 不会被弹射物或爆炸直接破坏，但后面的墙没了仍会掉落 |
+| “发光”升级 | 图片画 + 荧石粉 | 可以在“外观”里开启发光，在黑暗中也显示原本的颜色，但不会照亮周围 |
+| 绘画魔杖 | 图片画 + 木棍 | 快速编辑画 |
+
+### 绘画魔杖
+
+拿在主手使用，潜行右键空气切换模式。
+
+| 模式 | 用法 |
+| --- | --- |
+| 复制 | 先右键要复制的画，再右键其他画。右键空气可以重新选择 |
+| 旋转 | 每次右键画，顺时针旋转 90° |
+| 镜像 | 每次右键画，依次切换为水平翻转、垂直翻转、不翻转 |
+| 画框 | 先右键一个方块，再右键画 |
+| 背景 | 先右键一个方块，再右键画。右键空气依次选择透明、白色、黑色 |
+| 移动 | 对着画按住右键拖动，每步 1/16 格 |
 
 服务器和客户端都要安装。
 
 1.16.5 需要 Forge 36.2.20 以上（更早的版本有 Log4j 安全漏洞），用 Java 8 运行即可。
+
+## 权限
+
+| 权限 | 内容 | 没有权限模组时，由哪个选项决定 |
+| --- | --- | --- |
+| `vividpaintings.upload` | 上传图片 | `uploadPermissionLevel` |
+| `vividpaintings.edit.own` | 修改自己挂的画 | `editOwnPermissionLevel` |
+| `vividpaintings.edit.others` | 修改别人挂的画，以及没有所有者的画 | `editOthersPermissionLevel` |
+| `vividpaintings.delete.others` | 删除别人上传的图片，自己的总能删除 | `deleteOthersPermissionLevel` |
+| `vividpaintings.moderate` | 查看、隐藏和显示别人的图片 | `moderatorPermissionLevel` |
+
+安装 LuckPerms 等权限模组后由它管理，它没有设置的权限仍按 OP 等级判断。能否破坏画由领地模组决定。
 
 ## 画质
 
@@ -46,7 +83,10 @@ Minecraft 模组：上传自己的图片并挂在墙上。
 | `server.maxMegabytesPerPlayer` | 1024 | 每位玩家的图片总容量上限 |
 | `server.maxMegabytesTotal` | 10240 | 整个服务器的图片总容量上限 |
 | `server.uploadPermissionLevel` | 0 | 上传所需的权限等级，0 表示所有人 |
-| `server.moderatorPermissionLevel` | 2 | 管理他人图片所需的权限等级 |
+| `server.editOwnPermissionLevel` | 0 | 修改自己的画所需的权限等级 |
+| `server.editOthersPermissionLevel` | 2 | 修改别人的画所需的权限等级 |
+| `server.deleteOthersPermissionLevel` | 2 | 删除别人的图片所需的权限等级 |
+| `server.moderatorPermissionLevel` | 2 | 查看和隐藏别人的图片所需的权限等级 |
 | `server.megabytesPerSecondPerPlayer` | 4 | 每位玩家的下载限速 |
 | `server.megabytesPerSecondTotal` | 20 | 服务器总下载限速 |
 | `server.maxAvoidBlocks` | 2 | 调整尺寸时，画最多移动几格来避让旁边的画（0～8） |
@@ -76,13 +116,16 @@ gradlew :forge-1.16.5:runSelftest -PoldVersions
 gradlew :forge-1.7.10:runObfClient -PoldVersions -Pselftest   # 用打包好的 jar 在真正的 1.7.10 里检查
 ```
 
-设置环境变量 `SELFTEST_ONLY=look` 后，1.21.1 的 `runSelftest` 只检查外观、样式界面和实体查找性能，大约一分半钟；设置为 `move` 时只检查移动画，`search` 只测实体查找性能。
+设置环境变量 `SELFTEST_ONLY=look` 后，1.21.1 的 `runSelftest` 只检查外观、样式界面和实体查找性能，大约一分半钟；设置为 `move` 时只检查移动画，`items` 只检查物品、魔杖和编辑权限，`search` 只测实体查找性能。
 
 `runSelftest` 从 `fabric/runs/selftest/images` 读取测试图片，截图写到 `<加载器>/runs/selftest/output`。
+
+测试时可以照常使用电脑：游戏窗口会开在所有窗口的后面，不抢焦点，不锁定也不移动鼠标，真实的键盘和鼠标操作也不会影响测试。这由 `testwindow` 实现，所有版本共用。1.7.10 只支持在 Windows 上这样做。
 
 | 目录 | 内容 |
 | --- | --- |
 | `core` | 所有版本共用的代码和资源，不使用任何 Minecraft 的类，可以单独编译和测试 |
+| `testwindow` | 让自动测试的游戏窗口留在后台的 Java agent，只用于开发，不会打包进模组 |
 | `common` | 1.21.1 的代码，Fabric 和 NeoForge 共用 |
 | `fabric`、`neoforge` | 1.21.1 两个加载器各自的部分 |
 | `forge-1.16.5` | 1.16.5 的代码，已冻结 |

@@ -11,10 +11,12 @@ import com.vividpaintings.network.Protocol;
 import com.vividpaintings.painting.Artwork;
 import com.vividpaintings.painting.GalleryEntry;
 import com.vividpaintings.painting.GridPos;
+import com.vividpaintings.painting.PaintingData;
 import com.vividpaintings.painting.PaintingShape;
 import com.vividpaintings.painting.PaintingState;
 import com.vividpaintings.painting.PaintingStyle;
 import com.vividpaintings.painting.Side;
+import com.vividpaintings.painting.Wand;
 import org.joml.Vector3d;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -28,6 +30,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -171,6 +174,7 @@ class ServerTest {
         private final List<String> errors = new ArrayList<>();
         private final Set<String> visible = new HashSet<>();
         private final Map<Integer, Painting> paintings = new HashMap<>();
+        private final Map<Permission, Boolean> decided = new EnumMap<>(Permission.class); // By a mod for permissions
         private int level;
         private byte[] upload; // Sent as soon as the server asks for it
         private int sent;
@@ -192,8 +196,8 @@ class ServerTest {
         }
 
         @Override
-        public boolean hasPermissionLevel(int required) {
-            return level >= required;
+        public boolean hasPermission(Permission permission) {
+            return decided.getOrDefault(permission, level >= permission.level());
         }
 
         @Override
@@ -216,6 +220,14 @@ class ServerTest {
             } else if (packet instanceof Packets.FileChunk chunk) {
                 tasks.add(() -> say(new Packets.DownloadAck(chunk.data().length)));
             }
+        }
+
+        /**
+         * Let the player find a painting that they hung up
+         */
+        private void own(int entity, Painting painting) {
+            painting.state = painting.state.withData(painting.state.data().withOwner(id, name));
+            paintings.put(entity, painting);
         }
 
         private void continueUpload(int confirmed) {
@@ -281,7 +293,7 @@ class ServerTest {
         }
 
         @Override
-        public void showError(String error) {
+        public void showError(String error, Object... arguments) {
             errors.add(error);
         }
 
@@ -652,22 +664,23 @@ class ServerTest {
         GalleryEntry hidden = alice.upload(Image.of(200, 200, 17), true).entry().orElseThrow();
         GalleryEntry visible = alice.upload(Image.of(200, 200, 18), false).entry().orElseThrow();
         Painting painting = new Painting();
-        bob.paintings.put(7, painting);
+        bob.own(7, painting);
+        PaintingState start = painting.state;
         PaintingStyle style = PaintingStyle.DEFAULT.withSize(3, 3);
 
         // Images of others that are hidden
         bob.say(new Packets.EditPainting(5, 7, painting.block, Optional.of(hidden.id()), style, false));
-        assertEquals(PaintingState.DEFAULT, painting.state);
+        assertEquals(start, painting.state);
 
         // Land of someone else
         painting.claimed = true;
         bob.say(new Packets.EditPainting(5, 7, painting.block, Optional.of(visible.id()), style, false));
-        assertEquals(PaintingState.DEFAULT, painting.state);
+        assertEquals(start, painting.state);
         assertEquals(List.of("protected"), bob.errors);
         painting.claimed = false;
         painting.editable = false;
         bob.say(new Packets.EditPainting(5, 7, painting.block, Optional.of(visible.id()), style, false));
-        assertEquals(PaintingState.DEFAULT, painting.state);
+        assertEquals(start, painting.state);
         painting.editable = true;
 
         // Not enough space in any direction, the image is still shown
@@ -697,7 +710,7 @@ class ServerTest {
         Player player = new Player("Alice");
         Painting painting = new Painting();
         painting.state = PaintingState.DEFAULT.withDirection(Side.SOUTH, Side.NORTH);
-        player.paintings.put(1, painting);
+        player.own(1, painting);
 
         // 1. There is a painting directly on the right, so it has to grow to the left. Then its center is at another block
         painting.addOther(1, 0, 1, 1);
@@ -736,7 +749,7 @@ class ServerTest {
         Player player = new Player("Alice");
         Painting painting = new Painting();
         painting.state = PaintingState.DEFAULT.withDirection(Side.SOUTH, Side.NORTH);
-        player.paintings.put(1, painting);
+        player.own(1, painting);
         // There is a window in the wall, and it ends after some blocks
         painting.walls = block -> block.z() == -1 && block.x() <= 10 && block.x() != 5 && block.x() != 6;
 
@@ -770,9 +783,9 @@ class ServerTest {
 
         // 3. Changing anything else does not choose a block again, even if the current one is already gone
         painting.walls = block -> false;
-        PaintingStyle glowing = painting.state.style().withGlow(PaintingStyle.Glow.IMAGE);
-        player.say(new Packets.EditPainting(1, 1, painting.block, Optional.empty(), glowing, false));
-        assertEquals(glowing, painting.state.style());
+        PaintingStyle smooth = painting.state.style().withFilter(PaintingStyle.Filter.SMOOTH);
+        player.say(new Packets.EditPainting(1, 1, painting.block, Optional.empty(), smooth, false));
+        assertEquals(smooth, painting.state.style());
         assertEquals(new GridPos(10, 0, 0), painting.block);
     }
 
@@ -784,7 +797,7 @@ class ServerTest {
         Player player = new Player("Mallory");
         Painting painting = new Painting();
         painting.state = PaintingState.DEFAULT.withDirection(Side.SOUTH, Side.NORTH);
-        player.paintings.put(1, painting);
+        player.own(1, painting);
         painting.land = block -> block.x() < 2;
         painting.reach = 5;
 
@@ -854,7 +867,7 @@ class ServerTest {
             }
 
             // 3. Compare it
-            SpaceFinder.Place found = SpaceFinder.find(painting, wanted, offsetX, offsetY, max).place();
+            SpaceFinder.Place found = SpaceFinder.find(painting, wanted, offsetX, offsetY, max, true).place();
             if (found == null) {
                 assertEquals(Integer.MAX_VALUE, best);
                 failed++;
@@ -901,16 +914,237 @@ class ServerTest {
         return new Vector3d(block.x() + 0.5, block.y() + 0.5, block.z() + 0.5);
     }
 
+    /**
+     * Only the owner and moderators can change a painting, other mods can decide about each permission
+     */
+    @Test
+    void onlyOwnersAndModeratorsEditPaintings() {
+        Player alice = new Player("Alice");
+        Player bob = new Player("Bob");
+        Player admin = new Player("Admin");
+        admin.level = 2;
+        Painting painting = new Painting();
+        alice.own(1, painting);
+        bob.paintings.put(1, painting);
+        admin.paintings.put(1, painting);
+
+        // 1. Everyone without a mod for permissions
+        assertTrue(canEdit(alice, painting));
+        assertFalse(canEdit(bob, painting));
+        assertEquals("not_owner", bob.errors.get(0));
+        assertTrue(canEdit(admin, painting));
+        // Changing it does not change the owner
+        assertEquals(alice.id, painting.state.data().owner());
+
+        // 2. With such a mod
+        alice.decided.put(Permission.EDIT_OWN, false);
+        bob.decided.put(Permission.EDIT_OTHERS, true);
+        admin.decided.put(Permission.EDIT_OTHERS, false);
+        assertFalse(canEdit(alice, painting));
+        assertEquals("edit_forbidden", alice.errors.get(0));
+        assertTrue(canEdit(bob, painting));
+        assertFalse(canEdit(admin, painting));
+
+        // 3. A painting without an owner belongs to nobody, not to everybody
+        bob.decided.clear();
+        painting.state = painting.state.withData(painting.state.data().withOwner(PaintingData.NOBODY, ""));
+        bob.errors.clear();
+        assertFalse(canEdit(bob, painting));
+        assertEquals(Set.of("no_owner"), new HashSet<>(bob.errors));
+    }
+
+    /**
+     * Helper to try all ways to change a painting, they must have the same result
+     */
+    private boolean canEdit(Player player, Painting painting) {
+        time += 10_000_000_000L;
+        // 1. The menu
+        player.received.clear();
+        server.openMenu(player, 1);
+        boolean menu = player.find(Packets.OpenMenu.class) != null;
+
+        // 2. A packet, also if it was sent without opening the menu
+        PaintingStyle before = painting.state.style();
+        PaintingStyle.Filter filter = before.filter() == PaintingStyle.Filter.SHARP ? PaintingStyle.Filter.SMOOTH : PaintingStyle.Filter.SHARP;
+        player.say(new Packets.EditPainting(1, 1, painting.block, Optional.empty(), before.withFilter(filter), false));
+        boolean packet = !painting.state.style().equals(before);
+        // The client always has to know what the painting looks like
+        assertEquals(painting.state.style(), player.find(Packets.PaintingEdited.class).style());
+
+        // 3. The wand
+        before = painting.state.style();
+        String block = before.frame().equals("minecraft:stone") ? "minecraft:dirt" : "minecraft:stone";
+        server.useWand(player, 1, wand(Wand.Mode.FRAME).withBlock(block));
+        boolean wand = !painting.state.style().equals(before);
+        assertEquals(menu, packet);
+        assertEquals(menu, wand);
+        return menu;
+    }
+
+    /**
+     * Helper to create a wand in a certain mode
+     */
+    private static Wand wand(Wand.Mode mode) {
+        Wand wand = Wand.DEFAULT;
+        while (wand.mode() != mode) {
+            wand = wand.withNextMode();
+        }
+        return wand;
+    }
+
+    @Test
+    void galleryPermissionsAreIndependent() throws Exception {
+        Player alice = new Player("Alice");
+        Player bob = new Player("Bob");
+        GalleryEntry visible = alice.upload(Image.of(30, 30, 20), false).entry().orElseThrow();
+        GalleryEntry hidden = alice.upload(Image.of(30, 30, 21), true).entry().orElseThrow();
+
+        // 1. Only hiding
+        bob.decided.put(Permission.MODERATE, true);
+        bob.say(new Packets.GalleryEdit(visible.id(), Packets.GalleryEdit.Action.DELETE));
+        assertNotNull(server.gallery().get(visible.id()));
+        bob.say(new Packets.GalleryEdit(visible.id(), Packets.GalleryEdit.Action.HIDE));
+        assertTrue(server.gallery().get(visible.id()).hidden());
+        bob.say(new Packets.GalleryEdit(visible.id(), Packets.GalleryEdit.Action.SHOW));
+        assertTrue(bob.page().moderator());
+        assertFalse(bob.page().canDelete());
+
+        // 2. Only deleting, but nothing that they can not even see
+        bob.decided.put(Permission.MODERATE, false);
+        bob.decided.put(Permission.DELETE_OTHERS, true);
+        bob.say(new Packets.GalleryEdit(visible.id(), Packets.GalleryEdit.Action.HIDE));
+        assertFalse(server.gallery().get(visible.id()).hidden());
+        bob.say(new Packets.GalleryEdit(hidden.id(), Packets.GalleryEdit.Action.DELETE));
+        assertNotNull(server.gallery().get(hidden.id()));
+        assertTrue(bob.page().canDelete());
+        bob.say(new Packets.GalleryEdit(visible.id(), Packets.GalleryEdit.Action.DELETE));
+        assertNull(server.gallery().get(visible.id()));
+
+        // 3. Everyone can delete their own images, but uploading can be forbidden
+        alice.decided.put(Permission.DELETE_OTHERS, false);
+        alice.decided.put(Permission.UPLOAD, false);
+        alice.say(new Packets.GalleryEdit(hidden.id(), Packets.GalleryEdit.Action.DELETE));
+        assertNull(server.gallery().get(hidden.id()));
+        assertEquals("no_permission", alice.upload(Image.of(30, 30, 22), false).error());
+    }
+
+    @Test
+    void wandsChangePaintings() {
+        Player alice = new Player("Alice");
+        Player bob = new Player("Bob");
+        Painting source = new Painting();
+        Painting target = new Painting();
+        alice.own(1, source);
+        bob.own(2, target);
+        bob.paintings.put(1, source);
+        source.state = source.state.withDirection(Side.SOUTH, Side.NORTH);
+        target.state = target.state.withDirection(Side.SOUTH, Side.NORTH).withStyle(PaintingStyle.DEFAULT.withOffset(3, 0));
+
+        // 1. There is nothing to copy or to turn yet
+        for (Wand.Mode mode : new Wand.Mode[]{Wand.Mode.COPY, Wand.Mode.ROTATE, Wand.Mode.MIRROR, Wand.Mode.FRAME, Wand.Mode.BACKGROUND}) {
+            PaintingState before = target.state;
+            bob.errors.clear();
+            assertEquals(wand(mode), server.useWand(bob, 2, wand(mode)));
+            assertEquals(before, target.state);
+            assertEquals(List.of(mode.needsBlock() ? "no_block" : "blank"), bob.errors);
+        }
+
+        // 2. Everyone can copy a painting, but only to their own ones. Upgrades and the position are not copied
+        Artwork artwork = new Artwork(Hash.of(new byte[1]), "", 300, 200, false);
+        PaintingStyle style = PaintingStyle.DEFAULT.withSize(3, 2).withOffset(-5, 1).withGlow(PaintingStyle.Glow.IMAGE).withBackground("minecraft:stone");
+        source.state = source.state.withData(source.state.data().withUpgrade(PaintingData.Upgrade.GLOWING).withUpgrade(PaintingData.Upgrade.STURDY)
+                .withArtwork(artwork).withStyle(style));
+        PaintingState original = source.state;
+        Wand copied = server.useWand(bob, 1, wand(Wand.Mode.COPY));
+        assertTrue(copied.hasCopied());
+        assertEquals(copied, server.useWand(bob, 1, copied));
+        assertEquals(original, source.state);
+        assertEquals(copied, server.useWand(bob, 2, copied));
+        assertEquals(artwork, target.state.artwork());
+        assertEquals(style.withOffset(3, 0).withGlow(PaintingStyle.Glow.OFF), target.state.style());
+        assertEquals(Set.of(), target.state.data().upgrades());
+        assertEquals(bob.id, target.state.data().owner());
+
+        // 3. Four turns and three flips change nothing
+        style = target.state.style();
+        for (int i = 1; i <= 4; i++) {
+            server.useWand(bob, 2, wand(Wand.Mode.ROTATE));
+            assertEquals(i % 4, target.state.style().rotation());
+            assertEquals(i % 2 == 0 ? 3 : 2, target.state.style().width());
+        }
+        for (PaintingStyle.Mirroring mirror : new PaintingStyle.Mirroring[]{PaintingStyle.Mirroring.HORIZONTAL, PaintingStyle.Mirroring.VERTICAL, PaintingStyle.Mirroring.NONE}) {
+            server.useWand(bob, 2, wand(Wand.Mode.MIRROR));
+            assertEquals(mirror, target.state.style().mirror());
+        }
+        assertEquals(style.withOffset(0, 0), target.state.style().withOffset(0, 0));
+
+        // 4. Blocks
+        server.useWand(bob, 2, wand(Wand.Mode.FRAME).withBlock("mod:block"));
+        server.useWand(bob, 2, wand(Wand.Mode.BACKGROUND).usedInAir());
+        assertEquals("mod:block", target.state.style().frame());
+        assertEquals(PaintingStyle.TRANSPARENT, target.state.style().background());
+
+        // 5. Without enough space nothing changes
+        PaintingState before = target.state;
+        target.walls = wall -> wall.equals(target.block.move(Side.SOUTH, -1));
+        for (int i = 0; i < 9; i++) {
+            if (i != 4) {
+                target.addOther(target.block.x() + (i % 3 - 1) * 3, target.block.y() + (i / 3 - 1) * 2, 1, 1);
+            }
+        }
+        bob.errors.clear();
+        time += 10_000_000_000L;
+        Wand big = wand(Wand.Mode.COPY).withCopied(source.state.data().withStyle(PaintingStyle.DEFAULT.withSize(16, 11)).asItem(true));
+        server.useWand(bob, 2, big);
+        assertEquals(List.of("no_space"), bob.errors);
+        assertEquals(before, target.state);
+    }
+
+    /**
+     * Paintings from items can be big, so they need a place as well
+     */
+    @Test
+    void newPaintingsNeedSpace() {
+        Player player = new Player("Alice");
+        for (int size : new int[]{1, 3}) {
+            // 1. Enough space
+            Painting painting = new Painting();
+            painting.state = PaintingState.DEFAULT.withDirection(Side.SOUTH, Side.NORTH).withStyle(PaintingStyle.DEFAULT.withSize(size, size));
+            player.errors.clear();
+            PaintingState wanted = painting.state;
+            assertTrue(server.hangUp(player, painting));
+            assertEquals(wanted, painting.state);
+            assertEquals(new GridPos(0, 0, 0), painting.block);
+
+            // 2. It avoids another painting, but not into the land of someone else
+            painting.addOther(0, 0, 1, 1);
+            painting.land = block -> false;
+            assertFalse(server.hangUp(player, painting));
+            painting.land = block -> true;
+            assertTrue(server.hangUp(player, painting));
+            assertFalse(PaintingShape.of(painting.state, painting.block).isSame(PaintingShape.of(wanted, 0, 0, 0)));
+            assertTrue(painting.neighbors(PaintingShape.of(painting.state, painting.block)).isEmpty());
+
+            // 3. There is no place at all
+            painting.place(new GridPos(0, 0, 0), wanted);
+            painting.others.clear();
+            painting.addOther(0, 0, 15, 15);
+            assertFalse(server.hangUp(player, painting));
+            assertEquals(List.of("protected", "no_space"), player.errors);
+        }
+    }
+
     @Test
     void requestsAreLimited() {
         Player player = new Player("Mallory");
         Painting painting = new Painting();
-        player.paintings.put(1, painting);
+        player.own(1, painting);
+        PaintingState start = painting.state;
         int changes = 0;
         for (int i = 0; i < 1000; i++) {
-            painting.state = PaintingState.DEFAULT;
+            painting.state = start;
             player.say(new Packets.EditPainting(5, 1, painting.block, Optional.empty(), PaintingStyle.DEFAULT.withSize(2, 2), false));
-            changes += painting.state == PaintingState.DEFAULT ? 0 : 1;
+            changes += painting.state == start ? 0 : 1;
         }
         assertEquals(30, changes);
         // Requests over the limit are not answered either
@@ -926,7 +1160,7 @@ class ServerTest {
         // A slider that is moved for a long time is no problem
         time += 10_000_000_000L;
         for (int i = 0; i < 200; i++) {
-            painting.state = PaintingState.DEFAULT;
+            painting.state = start;
             player.say(new Packets.EditPainting(5, 1, painting.block, Optional.empty(), PaintingStyle.DEFAULT.withSize(2, 2), false));
             assertEquals(2, painting.state.style().width());
             time += 100_000_000;

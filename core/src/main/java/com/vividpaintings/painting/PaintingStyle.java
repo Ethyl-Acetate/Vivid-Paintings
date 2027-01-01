@@ -51,7 +51,7 @@ public record PaintingStyle(int width, int height, Alignment alignment, int rota
     );
 
     // The longest ID of a block
-    private static final int MAX_ID = 128;
+    static final int MAX_ID = 128;
 
     // The ID of a block, always with the name of its mod
     private static final Predicate<String> BLOCK_ID = Pattern.compile("^[a-z0-9_.-]+:[a-z0-9_./-]+\\z").asPredicate();
@@ -114,11 +114,17 @@ public record PaintingStyle(int width, int height, Alignment alignment, int rota
         return id.length() <= MAX_ID && BLOCK_ID.test(id);
     }
 
-    private static boolean isFrame(String id) {
+    /**
+     * Check whether this can be the ID of a block for the frame
+     */
+    static boolean isFrame(String id) {
         return id.isEmpty() || isBlock(id);
     }
 
-    private static boolean isBackground(String value) {
+    /**
+     * Check whether this is a color or can be the ID of a block
+     */
+    static boolean isBackground(String value) {
         return value.equals(TRANSPARENT) || value.equals(WHITE) || value.equals(BLACK) || isBlock(value);
     }
 
@@ -164,6 +170,13 @@ public record PaintingStyle(int width, int height, Alignment alignment, int rota
 
     public PaintingStyle withFilter(Filter value) {
         return new PaintingStyle(width, height, alignment, rotation, mirror, offsetX, offsetY, frame, background, glow, flat, twoSided, value);
+    }
+
+    /**
+     * Go to the next way of mirroring the image
+     */
+    public PaintingStyle mirrored() {
+        return withMirror(Mirroring.values()[(mirror.ordinal() + 1) % Mirroring.values().length]);
     }
 
     /**

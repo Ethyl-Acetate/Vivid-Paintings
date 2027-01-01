@@ -51,9 +51,14 @@ public record GameUser(MinecraftServer server, GameProfile profile) implements U
         return profile.getName();
     }
 
+    /**
+     * Check a permission of the player, the mod loader knows where to ask
+     */
     @Override
-    public boolean hasPermissionLevel(int level) {
-        return server.getProfilePermissions(profile) >= level;
+    public boolean hasPermission(Permission permission) {
+        // Nobody who already left needs a permission
+        ServerPlayer player = player();
+        return player != null && Platform.get().hasPermission(player, permission);
     }
 
     @Override
@@ -69,11 +74,14 @@ public record GameUser(MinecraftServer server, GameProfile profile) implements U
         }
     }
 
+    /**
+     * Show an error above the hotbar
+     */
     @Override
-    public void showError(String error) {
+    public void showError(String error, Object... arguments) {
         ServerPlayer player = player();
         if (player != null) {
-            player.displayClientMessage(Component.translatable(VividPaintings.MOD_ID + ".error." + error), true);
+            player.displayClientMessage(Component.translatable(VividPaintings.MOD_ID + ".error." + error, arguments), true);
         }
     }
 
@@ -88,6 +96,13 @@ public record GameUser(MinecraftServer server, GameProfile profile) implements U
     public WorldPainting findPainting(int entity) {
         ServerPlayer player = player();
         return player != null && player.level().getEntity(entity) instanceof PaintingEntity painting ? new Target(player, painting) : null;
+    }
+
+    /**
+     * Describe a painting that is not a part of the world yet
+     */
+    public static WorldPainting target(ServerPlayer player, PaintingEntity painting) {
+        return new Target(player, painting);
     }
 
     /**

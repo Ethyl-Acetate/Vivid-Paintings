@@ -133,7 +133,7 @@ public class GalleryMenu extends Menu {
         if (primary) {
             use(entry);
         } else {
-            open(new EntryMenu(painting, entry, content.moderator()));
+            open(new EntryMenu(painting, entry, content.moderator(), content.canDelete()));
         }
         return true;
     }

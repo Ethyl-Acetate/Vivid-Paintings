@@ -2,6 +2,7 @@
 package com.vividpaintings.selftest;
 
 import com.mojang.authlib.GameProfile;
+import com.vividpaintings.Content;
 import com.vividpaintings.client.PaintingClient;
 import com.vividpaintings.client.Uploader;
 import com.vividpaintings.client.gui.Text;
@@ -9,6 +10,7 @@ import com.vividpaintings.client.gui.UploadMenu;
 import com.vividpaintings.client.tile.ClientImages;
 import com.vividpaintings.client.tile.TileCache;
 import com.vividpaintings.entity.PaintingEntity;
+import com.vividpaintings.entity.PaintingItem;
 import com.vividpaintings.image.ImageCodec;
 import com.vividpaintings.image.ImageLimits;
 import com.vividpaintings.image.PixelBuffer;
@@ -17,17 +19,21 @@ import com.vividpaintings.network.Packets;
 import com.vividpaintings.network.Protocol;
 import com.vividpaintings.painting.Artwork;
 import com.vividpaintings.painting.GalleryEntry;
+import com.vividpaintings.painting.PaintingData;
 import com.vividpaintings.painting.PaintingShape;
 import com.vividpaintings.painting.PaintingStyle;
+import com.vividpaintings.painting.Wand;
 import com.vividpaintings.server.GameServer;
 import com.vividpaintings.server.GameUser;
 import com.vividpaintings.server.PaintingServer;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
+import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractButton;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.GenericMessageScreen;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.gui.screens.inventory.ContainerScreen;
 import net.minecraft.core.BlockPos;
@@ -38,8 +44,10 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.Difficulty;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.LevelSettings;
@@ -147,6 +155,9 @@ public final class SelfTest {
             return;
         } else if ("search".equals(only)) {
             measureSearch();
+            return;
+        } else if ("items".equals(only)) {
+            testItems();
             return;
         }
 
@@ -259,6 +270,8 @@ public final class SelfTest {
 
         // 6. Everything that can be changed about the look
         testLook();
+
+        testItems();
 
         // 7. Many big pictures at once
         look(new Vec3(0, GROUND + 11, 20), 180);
@@ -413,6 +426,168 @@ public final class SelfTest {
         LOGGER.info("RESULT cancelled upload: {}", during == before + 1 && countFiles(folder) == before ? "correct" : "WRONG");
     }
 
+    /**
+     * Use the items and check who can change a painting
+     */
+    private void testItems() throws Exception {
+        Artwork photo = upload("photo_00.jpg").artwork();
+        PaintingEntity painting = show(new BlockPos(0, GROUND + 8, 0), Direction.SOUTH, Direction.UP, photo, style(3, 2, PaintingStyle.FRAMES.get(0), false, false));
+
+        // 1. The menu only offers to glow if the painting has the upgrade
+        for (boolean upgraded : new boolean[]{false, true}) {
+            onServer(() -> {
+                PaintingData data = painting.state().data().withOwner(client.player.getUUID(), "Owner");
+                painting.setState(painting.state().withData(upgraded ? data.withUpgrade(PaintingData.Upgrade.GLOWING) : data));
+                return null;
+            });
+            look(painting.position().add(0, 0, 3), 180);
+            onClient(() -> {
+                PaintingClient.openMenu(clientPainting(painting));
+                return null;
+            });
+            press("vividpaintings.gui.style");
+            LOGGER.info("RESULT checkbox for glowing, upgraded {}: {}", upgraded, onClient(() -> hasButton("vividpaintings.gui.glowing")) == upgraded ? "correct" : "WRONG");
+            screenshot("gui_style_glowing_" + upgraded);
+            closeScreen();
+        }
+
+        // 2. Only the owner and moderators can open the menu, everyone else gets a message
+        GameProfile host = onServer(() -> client.getSingleplayerServer().getSingleplayerProfile());
+        for (String who : new String[]{"moderator", "guest", "owner"}) {
+            onServer(() -> {
+                // Without the rights of the host the player has no permission level
+                client.getSingleplayerServer().setSingleplayerProfile(who.equals("moderator") ? host : new GameProfile(UUID.randomUUID(), "SomeoneElse"));
+                UUID owner = who.equals("owner") ? client.player.getUUID() : new UUID(1, 2);
+                painting.setState(painting.state().withData(painting.state().data().withOwner(owner, "SomeoneElse")));
+                return null;
+            });
+            pause(200);
+            click(client.options.keyUse);
+            pause(500);
+            boolean opened = onClient(() -> client.screen != null);
+            LOGGER.info("RESULT right click as {}: {}", who, opened == !who.equals("guest") ? "correct" : "WRONG");
+            closeScreen();
+        }
+        onServer(() -> {
+            client.getSingleplayerServer().setSingleplayerProfile(host);
+            return null;
+        });
+
+        // 3. Drag it with the wand, the place that was grabbed has to stay below the crosshair
+        ItemStack wand = new ItemStack(Content.wandItem());
+        Wand data = Wand.DEFAULT;
+        while (data.mode() != Wand.Mode.MOVE) {
+            data = data.withNextMode();
+        }
+        wand.set(Content.WAND_DATA, data);
+        hold(wand);
+        Vec3 start = painting.position();
+        look(start.add(0, 0, 3), 180);
+        onClient(() -> {
+            client.options.keyUse.setDown(true);
+            return null;
+        });
+        click(client.options.keyUse);
+        // The game only reacts in its next tick, until then the view must not change
+        waitUntil("grabbing with the wand", () -> client.player.isUsingItem());
+        for (int i = 1; i <= 40; i++) {
+            float angle = i / 2F;
+            onClient(() -> {
+                client.player.setYRot(180 + angle);
+                return null;
+            });
+            pause(40);
+        }
+        pause(300);
+        screenshot("wand_drag");
+        onClient(() -> {
+            client.options.keyUse.setDown(false);
+            return null;
+        });
+        pause(300);
+        // The surface is a bit closer than the center
+        double expected = (3 - PaintingShape.THICKNESS / 2) * Math.tan(Math.toRadians(20));
+        double moved = painting.getX() - start.x;
+        boolean stopped = onClient(() -> !client.player.isUsingItem() && client.screen == null);
+        LOGGER.info("RESULT dragging with the wand: {}, {} blocks instead of {}", Math.abs(moved - expected) <= 1.0 / PaintingStyle.STEPS && painting.getY() == start.y && stopped
+                ? "correct" : "WRONG", moved, expected);
+
+        // 4. Nothing may move after letting go
+        double end = painting.getX();
+        look(painting.position().add(0.5, 0, 3), 180);
+        pause(300);
+        LOGGER.info("RESULT after letting go: {}", painting.getX() == end ? "correct" : "WRONG");
+
+        // 5. Pick it with the middle mouse button
+        click(client.options.keyPickItem);
+        pause(500);
+        ItemStack picked = onServer(() -> client.getSingleplayerServer().getPlayerList().getPlayers().getFirst().getMainHandItem().copy());
+        LOGGER.info("RESULT picked item: {}", PaintingItem.dataOf(picked).equals(painting.state().data().asItem(true)) && picked.is(Content.paintingItem()) ? "correct" : "WRONG");
+
+        // 6. What the items look like
+        wand.set(Content.WAND_DATA, data.withCopied(painting.state().data().asItem(true)).withNextMode());
+        onClient(() -> {
+            client.setScreen(new ItemScreen(List.of(PaintingItem.stackOf(painting.state().data().withUpgrade(PaintingData.Upgrade.STURDY).asItem(true)), wand)));
+            return null;
+        });
+        pause(300);
+        screenshot("gui_items");
+        closeScreen();
+        hold(ItemStack.EMPTY);
+        onServer(() -> {
+            painting.discard();
+            return null;
+        });
+    }
+
+    /**
+     * Shows some items together with their tooltips
+     */
+    private static final class ItemScreen extends Screen {
+        private final List<ItemStack> items;
+
+        private ItemScreen(List<ItemStack> items) {
+            super(Component.literal("Items"));
+            this.items = items;
+        }
+
+        /**
+         * Draws each item with its tooltip next to it
+         */
+        @Override
+        public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+            super.render(graphics, mouseX, mouseY, partialTick);
+            for (int i = 0; i < items.size(); i++) {
+                graphics.renderItem(items.get(i), 20, 30 + i * 80);
+                graphics.renderTooltip(font, items.get(i), 40, 40 + i * 80);
+            }
+        }
+    }
+
+    /**
+     * Give an item to the player
+     */
+    private void hold(ItemStack stack) throws Exception {
+        onServer(() -> {
+            client.getSingleplayerServer().getPlayerList().getPlayers().getFirst().setItemInHand(InteractionHand.MAIN_HAND, stack.copy());
+            return null;
+        });
+        waitUntil("item in hand", () -> ItemStack.matches(client.player.getMainHandItem(), stack));
+    }
+
+    /**
+     * Press a key or a mouse button for a moment
+     */
+    private void click(KeyMapping key) throws Exception {
+        onClient(() -> {
+            KeyMapping.click(key.getDefaultKey());
+            return null;
+        });
+    }
+
+    /**
+     * Check everything that changes the look of a painting
+     */
     private void testLook() throws Exception {
         showStyles();
         showMenus();
@@ -852,6 +1027,8 @@ public final class SelfTest {
         PaintingEntity painting = onServer(() -> {
             ServerLevel level = client.getSingleplayerServer().overworld();
             PaintingEntity created = new PaintingEntity(level, pos, Direction.SOUTH, Direction.UP);
+            // Otherwise it can not glow
+            created.setState(created.state().withData(created.state().data().withUpgrade(PaintingData.Upgrade.GLOWING)));
             if (!created.survives() || !level.addFreshEntity(created)) throw new IllegalStateException("Can not place a painting at " + pos);
             return created;
         });

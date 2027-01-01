@@ -8,6 +8,7 @@ import com.vividpaintings.network.Network;
 import com.vividpaintings.network.Protocol;
 import com.vividpaintings.server.GameServer;
 import com.vividpaintings.server.PaintingServer;
+import com.vividpaintings.server.Permission;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.server.level.ServerPlayer;
@@ -31,9 +32,19 @@ import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 import net.neoforged.neoforge.registries.RegisterEvent;
+import net.neoforged.neoforge.server.permission.PermissionAPI;
+import net.neoforged.neoforge.server.permission.events.PermissionGatherEvent;
+import net.neoforged.neoforge.server.permission.nodes.PermissionNode;
+import net.neoforged.neoforge.server.permission.nodes.PermissionTypes;
+
+import java.util.EnumMap;
+import java.util.Map;
 
 @Mod(VividPaintings.MOD_ID)
 public final class VividPaintingsNeoForge {
+    // The same permissions in the form that NeoForge and mods like LuckPerms use
+    private static final Map<Permission, PermissionNode<Boolean>> PERMISSIONS = createPermissions();
+
     /**
      * The implementation of `Platform` for NeoForge
      */
@@ -57,6 +68,27 @@ public final class VividPaintingsNeoForge {
             return CommonHooks.onInteractEntityAt(player, entity, Vec3.ZERO, InteractionHand.MAIN_HAND) == null &&
                    CommonHooks.onInteractEntity(player, entity, InteractionHand.MAIN_HAND) == null;
         }
+
+        /**
+         * Ask the permission API of NeoForge, other mods can replace its answers
+         */
+        @Override
+        public boolean hasPermission(ServerPlayer player, Permission permission) {
+            return PermissionAPI.getPermission(player, PERMISSIONS.get(permission));
+        }
+    }
+
+    /**
+     * A helper function to describe all permissions, without another mod the permission level of the player counts
+     */
+    private static Map<Permission, PermissionNode<Boolean>> createPermissions() {
+        Map<Permission, PermissionNode<Boolean>> nodes = new EnumMap<>(Permission.class);
+        for (Permission permission : Permission.values()) {
+            // There is no player if someone asks about a player who is offline
+            nodes.put(permission, new PermissionNode<>(VividPaintings.MOD_ID, permission.path(), PermissionTypes.BOOLEAN,
+                    (player, id, context) -> player != null && Platform.hasLevel(player, permission)));
+        }
+        return nodes;
     }
 
     /**
@@ -66,14 +98,20 @@ public final class VividPaintingsNeoForge {
     public VividPaintingsNeoForge(IEventBus modBus) {
         Platform.start(new NeoForgePlatform(), FMLPaths.CONFIGDIR.get());
 
-        // Item and entity
+        // Items, entity and recipes
         modBus.addListener(RegisterEvent.class, event -> {
+            event.register(Registries.DATA_COMPONENT_TYPE, Content.PAINTING_ID, () -> Content.PAINTING_DATA);
+            event.register(Registries.DATA_COMPONENT_TYPE, Content.WAND_ID, () -> Content.WAND_DATA);
             event.register(Registries.ITEM, Content.PAINTING_ID, Content::paintingItem);
+            event.register(Registries.ITEM, Content.WAND_ID, Content::wandItem);
             event.register(Registries.ENTITY_TYPE, Content.PAINTING_ID, () -> Content.PAINTING_ENTITY);
+            event.register(Registries.RECIPE_SERIALIZER, Content.COPY_RECIPE_ID, () -> Content.COPY_RECIPE);
+            event.register(Registries.RECIPE_SERIALIZER, Content.UPGRADE_RECIPE_ID, () -> Content.UPGRADE_RECIPE);
         });
         modBus.addListener(BuildCreativeModeTabContentsEvent.class, event -> {
             if (event.getTabKey() == CreativeModeTabs.FUNCTIONAL_BLOCKS) {
                 event.insertAfter(new ItemStack(Items.PAINTING), new ItemStack(Content.paintingItem()), CreativeModeTab.TabVisibility.PARENT_AND_SEARCH_TABS);
+                event.insertAfter(new ItemStack(Content.paintingItem()), new ItemStack(Content.wandItem()), CreativeModeTab.TabVisibility.PARENT_AND_SEARCH_TABS);
             }
         });
 
@@ -84,6 +122,7 @@ public final class VividPaintingsNeoForge {
                 .playToClient(Network.ToClient.TYPE, Network.ToClient.CODEC, (packet, context) -> Network.receive(packet)));
 
         // Events
+        NeoForge.EVENT_BUS.addListener(PermissionGatherEvent.Nodes.class, event -> PERMISSIONS.values().forEach(event::addNodes));
         NeoForge.EVENT_BUS.addListener(ServerStartedEvent.class, event -> PaintingServer.start(new GameServer(event.getServer())));
         NeoForge.EVENT_BUS.addListener(ServerStoppedEvent.class, event -> PaintingServer.stop());
         NeoForge.EVENT_BUS.addListener(ServerTickEvent.Post.class, event -> {

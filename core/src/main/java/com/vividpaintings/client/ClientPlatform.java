@@ -45,6 +45,13 @@ public interface ClientPlatform {
     AtlasTexture createTexture(int index, int size);
 
     /**
+     * Search for a painting in the world the player is in
+     * @param entity The ID of the entity
+     * @return       the painting, null if it does not exist
+     */
+    ClientPainting findPainting(int entity);
+
+    /**
      * Show a menu
      * @param menu The menu, null to go back to the game
      */

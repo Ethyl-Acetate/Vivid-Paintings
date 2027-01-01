@@ -106,6 +106,7 @@ reobfJar {
 }
 
 def selftestProperties = {
+    it.jvmArgs "-javaagent:${testWindowJar}"
     it.systemProperty 'vividpaintings.images', rootProject.file('fabric/runs/selftest/images').path
     it.systemProperty 'vividpaintings.output', file('runs/selftest/output').path
 }

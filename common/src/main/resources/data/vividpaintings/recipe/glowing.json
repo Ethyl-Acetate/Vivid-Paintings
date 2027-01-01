@@ -1,0 +1,7 @@
+{
+  "type": "vividpaintings:upgrade",
+  "upgrade": "glowing",
+  "materials": [
+    { "item": "minecraft:glowstone_dust" }
+  ]
+}

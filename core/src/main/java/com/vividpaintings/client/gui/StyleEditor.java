@@ -1,5 +1,5 @@
 // `StyleEditor.java`: Sends changes of a painting to the server and remembers what became of them,
-// shared by all menus that change the same painting
+// shared by everything that changes the same painting
 package com.vividpaintings.client.gui;
 
 import com.vividpaintings.client.ClientPainting;
@@ -14,7 +14,7 @@ import com.vividpaintings.painting.PaintingStyle;
 import java.util.Optional;
 import java.util.UUID;
 
-final class StyleEditor {
+public final class StyleEditor {
     // Ticks between two changes that are sent, a slider creates many more while it is moved
     private static final int SEND_INTERVAL = 2;
 
@@ -37,7 +37,7 @@ final class StyleEditor {
     private boolean exact; // Whether the last change was only a movement
     private int sendTimer;
 
-    StyleEditor(ClientPainting painting) {
+    public StyleEditor(ClientPainting painting) {
         this.painting = painting;
         this.artwork = painting.state().artwork();
         this.style = painting.state().style();
@@ -54,8 +54,15 @@ final class StyleEditor {
         return artwork;
     }
 
-    PaintingStyle style() {
+    public PaintingStyle style() {
         return style;
+    }
+
+    /**
+     * Get the block that the offset of the style starts at
+     */
+    public GridPos block() {
+        return block;
     }
 
     /**
@@ -116,6 +123,16 @@ final class StyleEditor {
     }
 
     /**
+     * Move the painting to the closest free place
+     * @param x The new offset in steps to the right, starting at `block`
+     * @param y The same to the top
+     */
+    public void dragTo(int x, int y) {
+        int max = PaintingStyle.MAX_OFFSET;
+        apply(style.withOffset(Math.clamp(x, -max, max), Math.clamp(y, -max, max)));
+    }
+
+    /**
      * A helper function to send the newest style, unless the last one was sent just before
      */
     private void sendLater() {
@@ -135,7 +152,7 @@ final class StyleEditor {
     /**
      * Has to be called 20 times per second
      */
-    void tick() {
+    public void tick() {
         if (sendTimer > 0) {
             sendTimer--;
         }
@@ -143,9 +160,9 @@ final class StyleEditor {
     }
 
     /**
-     * Send the last change right away, has to be called before the menu disappears
+     * Send the last change right away, has to be called before the editor is not used anymore
      */
-    void finish() {
+    public void finish() {
         sendTimer = 0;
         sendLater();
     }
@@ -154,7 +171,7 @@ final class StyleEditor {
      * Handle the answer of the server
      * @return true if the painting does not look like the player wanted it to
      */
-    boolean receive(Packets.PaintingEdited result) {
+    public boolean receive(Packets.PaintingEdited result) {
         // The player already changed something else, so there will be another answer
         if (unsent || result.id() != lastId) return false;
 

@@ -9,9 +9,11 @@ import com.vividpaintings.network.Packets;
 import com.vividpaintings.network.Protocol;
 import com.vividpaintings.painting.Artwork;
 import com.vividpaintings.painting.GalleryEntry;
+import com.vividpaintings.painting.PaintingData;
 import com.vividpaintings.painting.PaintingShape;
 import com.vividpaintings.painting.PaintingState;
 import com.vividpaintings.painting.PaintingStyle;
+import com.vividpaintings.painting.Wand;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -135,12 +137,19 @@ public final class PaintingServer {
     }
 
     /**
+     * Helper to get what we remember about a player
+     */
+    private Session session(User user) {
+        Session session = sessions.computeIfAbsent(user.id(), id -> new Session(new RateLimiter(platform::nanoTime)));
+        session.user = user;
+        return session;
+    }
+
+    /**
      * Handle a packet from a player
      */
     public void receive(User user, byte[] data) {
-        Session session = sessions.computeIfAbsent(user.id(), id -> new Session(new RateLimiter(platform::nanoTime)));
-        session.user = user;
-
+        Session session = session(user);
         Packet packet;
         try {
             packet = Protocol.decode(data, true);
@@ -199,11 +208,32 @@ public final class PaintingServer {
     }
 
     boolean canUpload(User user) {
-        return user.hasPermissionLevel(Config.server().uploadPermissionLevel);
+        return user.hasPermission(Permission.UPLOAD);
     }
 
     private static boolean isModerator(User user) {
-        return user.hasPermissionLevel(Config.server().moderatorPermissionLevel);
+        return user.hasPermission(Permission.MODERATE);
+    }
+
+    /**
+     * Helper to check whether a player can change a painting, and to tell them if not
+     */
+    private static boolean checkEdit(User user, PaintingData painting) {
+        // 1. Their own paintings
+        if (painting.owner().equals(user.id())) {
+            if (user.hasPermission(Permission.EDIT_OWN)) return true;
+            user.showError("edit_forbidden");
+            return false;
+        }
+
+        // 2. Paintings of someone else
+        if (user.hasPermission(Permission.EDIT_OTHERS)) return true;
+        if (painting.owner().equals(PaintingData.NOBODY)) {
+            user.showError("no_owner");
+        } else {
+            user.showError("not_owner", painting.ownerName());
+        }
+        return false;
     }
 
     /**
@@ -245,7 +275,8 @@ public final class PaintingServer {
         int pages = Math.max(1, (found.size() + size - 1) / size);
         int page = Math.clamp(request.page(), 0, pages - 1);
         List<GalleryEntry> entries = found.subList(page * size, Math.min(found.size(), (page + 1) * size));
-        user.send(Protocol.encode(new Packets.GalleryPage(entries, page, pages, canUpload(user), isModerator(user), Config.server().limits())));
+        user.send(Protocol.encode(new Packets.GalleryPage(entries, page, pages, canUpload(user), isModerator(user),
+                user.hasPermission(Permission.DELETE_OTHERS), Config.server().limits())));
     }
 
     /**
@@ -255,7 +286,8 @@ public final class PaintingServer {
         GalleryEntry entry = gallery.get(edit.entry());
         if (entry == null) return;
 
-        if (!entry.owner().equals(user.id()) && !isModerator(user)) {
+        boolean allowed = edit.action() == Packets.GalleryEdit.Action.DELETE ? user.hasPermission(Permission.DELETE_OTHERS) : isModerator(user);
+        if (!entry.owner().equals(user.id()) && !(allowed && canUse(user, entry))) {
             VividPaintings.LOGGER.warn("{} tried to change picture {} without permission", nameOf(user), entry.id());
             return;
         }
@@ -291,6 +323,10 @@ public final class PaintingServer {
         // 1. Check whether the player may do this
         WorldPainting painting = user.findPainting(edit.entity());
         if (painting == null || !painting.isEditable()) return;
+        if (!checkEdit(user, painting.state().data())) {
+            answer(user, edit, painting);
+            return;
+        }
 
         GalleryEntry entry = null;
         if (edit.entry().isPresent()) {
@@ -317,12 +353,12 @@ public final class PaintingServer {
         Artwork artwork = entry != null ? entry.artwork() : previous.artwork();
         int maxSteps = Config.server().maxAvoidBlocks * PaintingStyle.STEPS;
         PaintingState wanted = previous.withData(previous.data().withArtwork(artwork).withStyle(edit.style()));
-        String error = place(painting, wanted, (int) offsetX, (int) offsetY, edit.exact() ? 0 : maxSteps);
+        String error = place(painting, wanted, (int) offsetX, (int) offsetY, edit.exact() ? 0 : maxSteps, true);
         if (error != null) {
             user.showError(error);
             // At least show the new image in the old size, this can also fail as it can have another shape
             if (entry != null) {
-                place(painting, previous.withArtwork(artwork), previous.style().offsetX(), previous.style().offsetY(), maxSteps);
+                place(painting, previous.withArtwork(artwork), previous.style().offsetX(), previous.style().offsetY(), maxSteps, true);
             }
         }
         answer(user, edit, painting);
@@ -330,10 +366,11 @@ public final class PaintingServer {
 
     /**
      * A helper function to change a painting if there is a place for it
-     * @return the name of the error, null if it worked
+     * @param placed Whether it already hangs there, and is not only about to be hung up
+     * @return       the name of the error, null if it worked
      */
-    private static String place(WorldPainting painting, PaintingState wanted, int offsetX, int offsetY, int maxSteps) {
-        SpaceFinder.Result result = SpaceFinder.find(painting, wanted, offsetX, offsetY, maxSteps);
+    private static String place(WorldPainting painting, PaintingState wanted, int offsetX, int offsetY, int maxSteps, boolean placed) {
+        SpaceFinder.Result result = SpaceFinder.find(painting, wanted, offsetX, offsetY, maxSteps, placed);
         SpaceFinder.Place place = result.place();
         if (place == null) return result.error();
 
@@ -346,6 +383,82 @@ public final class PaintingServer {
         }
         painting.place(place.block(), place.state());
         return null;
+    }
+
+    /**
+     * Open the menu of a painting for a player who clicked on it, or tell them why they can not change it
+     */
+    public void openMenu(User user, int entity) {
+        WorldPainting painting = user.findPainting(entity);
+        if (painting != null && painting.isEditable() && checkEdit(user, painting.state().data())) {
+            user.send(Protocol.encode(new Packets.OpenMenu(entity)));
+        }
+    }
+
+    /**
+     * Find a place for a painting that a player is about to hang up
+     * <br>It can already have an image and a size, so it has to avoid other paintings like after changing the size
+     * @param painting The painting in front of the block that was clicked, it is not a part of the world yet
+     * @return         true if it can be added to the world now, false if there is no place for it
+     */
+    public boolean hangUp(User user, WorldPainting painting) {
+        String error = place(painting, painting.state(), 0, 0, Config.server().maxAvoidBlocks * PaintingStyle.STEPS, false);
+        if (error == null) return true;
+
+        user.showError(error);
+        return false;
+    }
+
+    /**
+     * Use a wand on a painting, dragging it to another place is up to the client
+     * @return the wand afterwards, it only changes if it has to remember the painting
+     */
+    public Wand useWand(User user, int entity, Wand wand) {
+        WorldPainting painting = user.findPainting(entity);
+        if (painting == null || !painting.isEditable()) return wand;
+
+        // 1. Everyone can see the painting, so everyone can copy it
+        PaintingState state = painting.state();
+        PaintingData data = state.data();
+        PaintingStyle style = data.style();
+        Wand.Mode mode = wand.mode();
+        boolean blank = data.artwork().isBlank();
+        if (mode == Wand.Mode.COPY && !wand.hasCopied()) {
+            if (!blank) return wand.withCopied(data.asItem(true));
+            user.showError("blank");
+            return wand;
+        }
+
+        // 2. Everything else changes it
+        if (!checkEdit(user, data) || mode == Wand.Mode.MOVE) return wand;
+        if (blank && (mode == Wand.Mode.ROTATE || mode == Wand.Mode.MIRROR)) {
+            user.showError("blank");
+            return wand;
+        }
+        if (mode == Wand.Mode.FRAME && wand.frame().isEmpty() || mode == Wand.Mode.BACKGROUND && wand.background().isEmpty()) {
+            user.showError("no_block");
+            return wand;
+        }
+        if (!session(user).limiter.allows(RateLimiter.Kind.EDIT_PAINTING)) {
+            user.showError("too_fast");
+            return wand;
+        }
+
+        // 3. Change it, this can also change its size
+        PaintingData changed = switch (mode) {
+            case COPY -> data.withContentOf(wand.copied());
+            case ROTATE -> data.withStyle(style.turned());
+            case MIRROR -> data.withStyle(style.mirrored());
+            case FRAME -> data.withStyle(style.withFrame(wand.frame()));
+            case BACKGROUND -> data.withStyle(style.withBackground(wand.background()));
+            case MOVE -> data;
+        };
+        String error = place(painting, state.withData(changed), style.offsetX(), style.offsetY(),
+                Config.server().maxAvoidBlocks * PaintingStyle.STEPS, true);
+        if (error != null) {
+            user.showError(error);
+        }
+        return wand;
     }
 
     /**

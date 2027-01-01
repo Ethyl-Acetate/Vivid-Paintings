@@ -4,25 +4,31 @@ package com.vividpaintings.entity;
 import com.vividpaintings.Content;
 import com.vividpaintings.client.ClientPainting;
 import com.vividpaintings.client.GameClient;
-import com.vividpaintings.client.PaintingClient;
 import com.vividpaintings.painting.GridPos;
 import com.vividpaintings.painting.Obstruction;
+import com.vividpaintings.painting.PaintingData;
 import com.vividpaintings.painting.PaintingShape;
 import com.vividpaintings.painting.PaintingState;
 import com.vividpaintings.painting.Side;
+import com.vividpaintings.server.GameUser;
+import com.vividpaintings.server.PaintingServer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.syncher.EntityDataAccessor;
 import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
+import net.minecraft.tags.DamageTypeTags;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.decoration.BlockAttachedEntity;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.Level;
@@ -243,7 +249,7 @@ public class PaintingEntity extends BlockAttachedEntity implements ClientPaintin
     }
 
     /**
-     * Check whether a player is allowed to change this painting
+     * Check whether a player may build here by the rules of Minecraft, the owner of the painting is not important for this
      */
     public boolean canBeEditedBy(Player player) {
         return !player.isSpectator() && player.mayBuild() && level().mayInteract(player, pos);
@@ -257,8 +263,12 @@ public class PaintingEntity extends BlockAttachedEntity implements ClientPaintin
         }
         if (!canBeEditedBy(player)) return InteractionResult.PASS;
 
-        if (level().isClientSide && hand == InteractionHand.MAIN_HAND) {
-            PaintingClient.openMenu(this);
+        if (hand == InteractionHand.MAIN_HAND) {
+            if (player.getItemInHand(hand).getItem() instanceof WandItem) return WandItem.usePainting(player, hand, this);
+            // Only the server knows who can change the painting, so the client has to wait for its answer
+            if (player instanceof ServerPlayer serverPlayer && PaintingServer.get() != null) {
+                PaintingServer.get().openMenu(new GameUser(serverPlayer), getId());
+            }
         }
         return InteractionResult.sidedSuccess(level().isClientSide);
     }
@@ -270,18 +280,36 @@ public class PaintingEntity extends BlockAttachedEntity implements ClientPaintin
         return super.skipAttackInteraction(attacker);
     }
 
+    /**
+     * Sturdy paintings ignore projectiles and explosions. They still fall down when the wall behind them is destroyed
+     */
+    @Override
+    public boolean hurt(DamageSource source, float amount) {
+        // Some projectiles of other mods do not have the right tag
+        boolean resistible = source.is(DamageTypeTags.IS_PROJECTILE) || source.is(DamageTypeTags.IS_EXPLOSION) ||
+                             source.getDirectEntity() instanceof Projectile;
+        if (resistible && state.data().has(PaintingData.Upgrade.STURDY)) return false;
+        return super.hurt(source, amount);
+    }
+
+    /**
+     * Drops the painting, a sneaking player also gets its image and its style
+     */
     @Override
     public void dropItem(Entity cause) {
         if (!level().getGameRules().getBoolean(GameRules.RULE_DOENTITYDROPS)) return;
 
         playSound(SoundEvents.PAINTING_BREAK, 1, 1);
         if (cause instanceof Player player && player.hasInfiniteMaterials()) return;
-        spawnAtLocation(Content.paintingItem());
+        spawnAtLocation(PaintingItem.stackOf(state.data().asItem(cause instanceof Player player && player.isShiftKeyDown())));
     }
 
+    /**
+     * Called for players in creative mode, they always get the image and the style
+     */
     @Override
     public ItemStack getPickResult() {
-        return new ItemStack(Content.paintingItem());
+        return PaintingItem.stackOf(state.data().asItem(true));
     }
 
     @Override

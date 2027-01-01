@@ -9,9 +9,10 @@ public interface User {
     String name();
 
     /**
-     * Check whether the player has a permission level of Minecraft, from 0 for everyone to 4 for server operators
+     * Check whether the player is allowed to do something. Other mods can decide about this,
+     * without them the player needs the level from `Permission.level`
      */
-    boolean hasPermissionLevel(int level);
+    boolean hasPermission(Permission permission);
 
     /**
      * Check whether the player is the host of a singleplayer world, then there is no network in between
@@ -22,9 +23,10 @@ public interface User {
 
     /**
      * Show a short message above the hotbar
-     * @param error The name of an error, its text is `vividpaintings.error.` followed by this name
+     * @param error     The name of an error, its text is `vividpaintings.error.` followed by this name
+     * @param arguments Inserted into the text
      */
-    void showError(String error);
+    void showError(String error, Object... arguments);
 
     /**
      * Check whether a painting that uses a file is close enough to be visible

@@ -57,6 +57,7 @@ neoForge {
             gameDirectory = file('runs/selftest')
             sourceSet = sourceSets.selftest
             loadedMods = [mods.vividpaintings, mods.vividpaintings_selftest]
+            jvmArgument "-javaagent:${testWindowJar}"
             // Uses the same test images as Fabric
             systemProperty 'vividpaintings.images', rootProject.file('fabric/runs/selftest/images').path
             systemProperty 'vividpaintings.output', project.file('runs/selftest/output').path

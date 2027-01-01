@@ -2,6 +2,7 @@
 package com.vividpaintings;
 
 import com.vividpaintings.entity.BigPaintings;
+import com.vividpaintings.server.Permission;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
@@ -26,6 +27,18 @@ public interface Platform {
      * Ask all other mods whether a player may interact with an entity, by firing the event of the mod loader for it
      */
     boolean allowsInteraction(ServerPlayer player, Entity entity);
+
+    /**
+     * Ask the mod that manages permissions, or check the permission level if there is none
+     */
+    boolean hasPermission(ServerPlayer player, Permission permission);
+
+    /**
+     * Check the permission level of a player, used if no other mod decides about a permission
+     */
+    static boolean hasLevel(ServerPlayer player, Permission permission) {
+        return player.server.getProfilePermissions(player.getGameProfile()) >= permission.level();
+    }
 
     static Platform get() {
         return Holder.instance;

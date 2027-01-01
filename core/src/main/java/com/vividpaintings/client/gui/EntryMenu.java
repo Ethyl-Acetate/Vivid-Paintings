@@ -9,21 +9,23 @@ import com.vividpaintings.painting.GalleryEntry;
 public class EntryMenu extends Menu {
     private final GalleryEntry entry;
     private final boolean moderator;
+    private final boolean canDelete;
     private boolean confirmDelete;
 
-    public EntryMenu(ClientPainting painting, GalleryEntry entry, boolean moderator) {
+    public EntryMenu(ClientPainting painting, GalleryEntry entry, boolean moderator, boolean canDelete) {
         super(Text.literal(entry.name()), painting);
         this.entry = entry;
         this.moderator = moderator;
+        this.canDelete = canDelete;
     }
 
     @Override
     protected void build() {
         int y = height - 26;
-        boolean editable = moderator || entry.owner().equals(PaintingClient.platform().playerId());
+        boolean own = entry.owner().equals(PaintingClient.platform().playerId());
         host.button(width / 2 - 206, y, 100, Text.of("use"), () -> use(entry));
         host.button(width / 2 - 102, y, 100, Text.of(entry.hidden() ? "make_public" : "make_hidden"),
-                () -> edit(entry.hidden() ? Packets.GalleryEdit.Action.SHOW : Packets.GalleryEdit.Action.HIDE)).setEnabled(editable);
+                () -> edit(entry.hidden() ? Packets.GalleryEdit.Action.SHOW : Packets.GalleryEdit.Action.HIDE)).setEnabled(own || moderator);
 
         // Deleting can not be undone, so it takes two clicks
         host.button(width / 2 + 2, y, 100, confirmDelete ? Text.of("delete_confirm").colored(Text.RED) : Text.of("delete"), () -> {
@@ -33,7 +35,7 @@ public class EntryMenu extends Menu {
                 confirmDelete = true;
                 host.rebuild();
             }
-        }).setEnabled(editable);
+        }).setEnabled(own || canDelete);
         host.button(width / 2 + 106, y, 100, Text.of("back"), this::close);
     }
 

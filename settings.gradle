@@ -13,6 +13,8 @@ pluginManagement {
 rootProject.name = 'VividPaintings'
 // Shared by all Minecraft versions, compiled and tested on its own
 include 'core'
+// Keeps the window of the automatic checks in the background
+include 'testwindow'
 // The current Minecraft version
 include 'fabric', 'neoforge'
 

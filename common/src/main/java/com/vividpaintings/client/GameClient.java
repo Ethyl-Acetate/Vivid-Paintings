@@ -9,6 +9,7 @@ import com.vividpaintings.client.gui.MenuScreen;
 import com.vividpaintings.client.gui.Text;
 import com.vividpaintings.client.tile.AtlasTexture;
 import com.vividpaintings.client.tile.PageTexture;
+import com.vividpaintings.entity.PaintingEntity;
 import com.vividpaintings.network.Network;
 import com.vividpaintings.painting.PaintingStyle;
 import net.minecraft.client.Minecraft;
@@ -18,6 +19,7 @@ import net.minecraft.client.renderer.RenderType;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.RenderShape;
@@ -25,6 +27,8 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
+import org.joml.Vector3d;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -91,6 +95,15 @@ public final class GameClient implements ClientPlatform {
         return new PageTexture(index, size);
     }
 
+    /**
+     * Search for a painting in the world of the player
+     * @return the painting if found, null if not
+     */
+    @Override
+    public ClientPainting findPainting(int entity) {
+        return minecraft.level != null && minecraft.level.getEntity(entity) instanceof PaintingEntity painting ? painting : null;
+    }
+
     @Override
     public void open(Menu menu) {
         minecraft.setScreen(menu == null ? null : new MenuScreen(menu));
@@ -126,6 +139,40 @@ public final class GameClient implements ClientPlatform {
     @Override
     public String translate(Text text) {
         return GameCanvas.translate(text).getString();
+    }
+
+    /**
+     * Start to move a painting with the wand
+     */
+    public static void startDrag(PaintingEntity painting) {
+        LocalPlayer player = Minecraft.getInstance().player;
+        PaintingClient.startDrag(painting, toVector(player.getEyePosition()), toVector(player.getLookAngle()));
+    }
+
+    /**
+     * Move the painting to the crosshair
+     * @param user The one who uses the wand, clients also know when other players do that
+     */
+    public static void drag(LivingEntity user) {
+        if (user == Minecraft.getInstance().player) {
+            PaintingClient.drag(toVector(user.getEyePosition()), toVector(user.getLookAngle()));
+        }
+    }
+
+    /**
+     * Let go of the painting, see `drag`
+     */
+    public static void stopDrag(LivingEntity user) {
+        if (user == Minecraft.getInstance().player) {
+            PaintingClient.stopDrag();
+        }
+    }
+
+    /**
+     * Helper to convert a vector of Minecraft
+     */
+    private static Vector3d toVector(Vec3 vector) {
+        return new Vector3d(vector.x, vector.y, vector.z);
     }
 
     /**

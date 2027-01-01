@@ -4,6 +4,7 @@ package com.vividpaintings.client.gui;
 import com.vividpaintings.network.Packets;
 import com.vividpaintings.painting.Artwork;
 import com.vividpaintings.painting.Obstruction;
+import com.vividpaintings.painting.PaintingData;
 import com.vividpaintings.painting.PaintingStyle;
 
 import java.util.Locale;
@@ -26,6 +27,9 @@ public class StyleMenu extends Menu {
 
     // Ticks between two checks whether blocks were placed in front of the painting
     private static final int CHECK_INTERVAL = 10;
+
+    // The color of the label of a disabled checkbox
+    private static final int DISABLED = 0xFF707070;
 
     private final StyleEditor editor;
     private MenuHost.Control resetButton;
@@ -98,19 +102,29 @@ public class StyleMenu extends Menu {
         y += ROW;
         choice(MARGIN, y, INNER, "filter", PaintingStyle.Filter.values(), PaintingStyle::filter, value -> editor.style().withFilter(value));
         y += ROW;
-        host.checkbox(MARGIN, y, Text.of("glowing"), style.glow() != PaintingStyle.Glow.OFF,
-                value -> apply(editor.style().withGlow(value ? PaintingStyle.Glow.IMAGE : PaintingStyle.Glow.OFF))).setHint(Text.of("glowing_hint"));
+        boolean canGlow = painting.state().data().has(PaintingData.Upgrade.GLOWING);
+        host.checkbox(MARGIN, y, checkboxLabel("glowing", canGlow), style.glow() != PaintingStyle.Glow.OFF,
+                value -> apply(editor.style().withGlow(value ? PaintingStyle.Glow.IMAGE : PaintingStyle.Glow.OFF)))
+                .setHint(Text.of(canGlow ? "glowing_hint" : "glowing_locked_hint")).setEnabled(canGlow);
         host.checkbox(SECOND, y, Text.of("flat"), style.flat(), value -> {
             apply(editor.style().withFlat(value));
             // Other widgets depend on this
             host.rebuild();
         }).setHint(Text.of("flat_hint"));
         y += host.checkboxHeight() + 1;
-        host.checkbox(MARGIN, y, Text.of("two_sided"), style.twoSided(), value -> apply(editor.style().withTwoSided(value)))
+        host.checkbox(MARGIN, y, checkboxLabel("two_sided", style.flat()), style.twoSided(), value -> apply(editor.style().withTwoSided(value)))
                 .setHint(Text.of("two_sided_hint")).setEnabled(style.flat());
 
         host.button(MARGIN, height - 24, HALF, Text.of("gallery"), super::close);
         host.button(SECOND, height - 24, HALF, Text.of("done"), this::close);
+    }
+
+    /**
+     * A helper function to get the label of a checkbox
+     * <br>Disabled checkboxes of Minecraft look like all others, so their label has to show it
+     */
+    private static Text checkboxLabel(String key, boolean enabled) {
+        return enabled ? Text.of(key) : Text.of(key).colored(DISABLED);
     }
 
     /**

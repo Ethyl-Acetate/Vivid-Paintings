@@ -46,6 +46,7 @@ minecraft {
         selftest {
             parent runs.client
             workingDirectory file('runs/selftest')
+            jvmArgs "-javaagent:${testWindowJar}"
             // Uses the same test images as Fabric
             property 'vividpaintings.images', rootProject.file('fabric/runs/selftest/images').path
             property 'vividpaintings.output', file('runs/selftest/output').path

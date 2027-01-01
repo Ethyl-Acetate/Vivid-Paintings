@@ -224,10 +224,21 @@ public final class Packets {
     }
 
     /**
+     * Opens the menu of a painting, only sent if the player is allowed to change it
+     */
+    public record OpenMenu(int entity) implements Packet {
+        static final Schema<OpenMenu> SCHEMA = Schema.<OpenMenu>builder()
+                .require("entity", ENTITY, OpenMenu::entity)
+                .build(v -> new OpenMenu(v.next()));
+    }
+
+    /**
      * One page of the gallery
+     * @param moderator Whether the player can hide and show the images of others
+     * @param canDelete Whether the player can delete the images of others
      */
     public record GalleryPage(List<GalleryEntry> entries, int page, int pages, boolean canUpload, boolean moderator,
-                              ImageLimits limits) implements Packet {
+                              boolean canDelete, ImageLimits limits) implements Packet {
         // Entries on one page
         public static final int SIZE = 18;
 
@@ -243,7 +254,8 @@ public final class Packets {
                 .require("pages", POSITIVE, GalleryPage::pages)
                 .require("canUpload", Type.bool(), GalleryPage::canUpload)
                 .require("moderator", Type.bool(), GalleryPage::moderator)
+                .require("canDelete", Type.bool(), GalleryPage::canDelete)
                 .require("limits", LIMITS, GalleryPage::limits)
-                .build(v -> new GalleryPage(v.next(), v.next(), v.next(), v.next(), v.next(), v.next()));
+                .build(v -> new GalleryPage(v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next()));
     }
 }

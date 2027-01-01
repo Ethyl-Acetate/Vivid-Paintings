@@ -1,0 +1,7 @@
+{
+  "type": "vividpaintings:upgrade",
+  "upgrade": "sturdy",
+  "materials": [
+    { "item": "minecraft:iron_ingot" }
+  ]
+}

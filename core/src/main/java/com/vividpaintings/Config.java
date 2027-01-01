@@ -32,6 +32,9 @@ public final class Config {
         public int maxMegabytesPerPlayer = 1024; // All images of a player together
         public int maxMegabytesTotal = 10240; // All images on this server together
         public int uploadPermissionLevel = 0; // 0 allows everyone
+        public int editOwnPermissionLevel = 0;
+        public int editOthersPermissionLevel = 2;
+        public int deleteOthersPermissionLevel = 2;
         public int moderatorPermissionLevel = 2;
         public double megabytesPerSecondPerPlayer = 4;
         public double megabytesPerSecondTotal = 20;
