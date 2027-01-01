@@ -5,6 +5,7 @@ import com.mojang.authlib.GameProfile;
 import com.vividpaintings.VividPaintings;
 import com.vividpaintings.entity.PaintingEntity;
 import com.vividpaintings.network.Network;
+import com.vividpaintings.painting.PaintingShape;
 import com.vividpaintings.painting.PaintingState;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.server.MinecraftServer;
@@ -12,6 +13,7 @@ import net.minecraft.util.ChatComponentTranslation;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.entity.player.EntityInteractEvent;
 
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -115,8 +117,13 @@ public record GameUser(GameProfile profile) implements User {
         }
 
         @Override
-        public boolean hasSpace() {
-            return painting.survives();
+        public PaintingShape shapeOf(PaintingState state) {
+            return painting.shapeOf(state);
+        }
+
+        @Override
+        public List<PaintingShape> neighbors(PaintingShape area) {
+            return painting.neighbors(area);
         }
 
         @Override
@@ -140,7 +147,7 @@ public record GameUser(GameProfile profile) implements User {
         }
 
         private boolean isInReach(double reach) {
-            return painting.shape().isInReach(player.posX, player.posY + player.getEyeHeight(), player.posZ, reach);
+            return painting.shapeOf(state()).isInReach(player.posX, player.posY + player.getEyeHeight(), player.posZ, reach);
         }
     }
 }

@@ -15,20 +15,50 @@ import java.nio.IntBuffer;
 
 public final class PageTexture extends AbstractTexture implements AtlasTexture {
     private final ResourceLocation location;
+    private final ResourceLocation smoothLocation;
+    private boolean smooth;
+
+    /**
+     * The same texture with another name. Minecraft collects everything that is drawn with a texture and draws it at once,
+     * so paintings with smooth and with sharp pixels need different names
+     */
+    private final class SmoothView extends AbstractTexture {
+        @Override
+        public int getId() {
+            return PageTexture.this.getId();
+        }
+
+        /**
+         * The texture belongs to the outer class
+         */
+        @Override
+        public void releaseId() {
+        }
+
+        @Override
+        public void setFilter(boolean blur, boolean mipmap) {
+            setSmooth(true);
+        }
+
+        @Override
+        public void load(ResourceManager resourceManager) {
+        }
+    }
 
     /**
      * Constructor
      * <br>Creates an empty texture, see `ClientPlatform.createTexture`
      */
-    public PageTexture(int index, int size, boolean smooth) {
+    public PageTexture(int index, int size) {
         this.location = Content.id("atlas/" + index);
+        this.smoothLocation = Content.id("atlas/" + index + "/smooth");
 
         bind();
         // Without these limits the texture would count as incomplete, as smaller levels are missing
         GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL12.GL_TEXTURE_BASE_LEVEL, 0);
         GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL12.GL_TEXTURE_MAX_LEVEL, 1);
         GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR_MIPMAP_LINEAR);
-        GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, smooth ? GL11.GL_LINEAR : GL11.GL_NEAREST);
+        GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_NEAREST);
         GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
         GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
         for (int level = 0; level <= 1; level++) {
@@ -36,10 +66,26 @@ public final class PageTexture extends AbstractTexture implements AtlasTexture {
                     GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, null);
         }
         Minecraft.getInstance().getTextureManager().register(location, this);
+        Minecraft.getInstance().getTextureManager().register(smoothLocation, new SmoothView());
     }
 
-    public ResourceLocation location() {
-        return location;
+    /**
+     * Get the name of the texture
+     * @param smooth Whether pixels are blended when they are bigger than the ones of the screen
+     */
+    public ResourceLocation location(boolean smooth) {
+        return smooth ? smoothLocation : location;
+    }
+
+    /**
+     * Choose how big pixels look for everything that is drawn from now on
+     */
+    public void setSmooth(boolean value) {
+        if (smooth == value) return;
+
+        smooth = value;
+        bind();
+        GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, value ? GL11.GL_LINEAR : GL11.GL_NEAREST);
     }
 
     @Override
@@ -54,10 +100,11 @@ public final class PageTexture extends AbstractTexture implements AtlasTexture {
     }
 
     /**
-     * Minecraft sets the filter before each draw call, but ours never changes
+     * Minecraft calls this before each draw call, but its values do not know our settings
      */
     @Override
     public void setFilter(boolean blur, boolean mipmap) {
+        setSmooth(false);
     }
 
     /**
@@ -69,6 +116,7 @@ public final class PageTexture extends AbstractTexture implements AtlasTexture {
 
     @Override
     public void delete() {
+        Minecraft.getInstance().getTextureManager().release(smoothLocation);
         Minecraft.getInstance().getTextureManager().release(location);
     }
 }

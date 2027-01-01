@@ -131,14 +131,19 @@ public final class Packets {
 
     /**
      * Changes a painting on the wall
+     * @param id    Any number, it is repeated in the answer
      * @param entry The gallery entry to show, empty to keep the current image
+     * @param exact Whether the player moved the painting to an exact position,
+     *              otherwise the server can move it a bit if there is not enough space
      */
-    public record EditPainting(int entity, Optional<UUID> entry, PaintingStyle style) implements Packet {
+    public record EditPainting(int id, int entity, Optional<UUID> entry, PaintingStyle style, boolean exact) implements Packet {
         static final Schema<EditPainting> SCHEMA = Schema.<EditPainting>builder()
+                .require("id", POSITIVE, EditPainting::id)
                 .require("entity", ENTITY, EditPainting::entity)
                 .require("entry", Type.optional(Type.uuid()), EditPainting::entry)
                 .require("style", PaintingStyle.SCHEMA, EditPainting::style)
-                .build(v -> new EditPainting(v.next(), v.next(), v.next()));
+                .require("exact", Type.bool(), EditPainting::exact)
+                .build(v -> new EditPainting(v.next(), v.next(), v.next(), v.next(), v.next()));
     }
 
     /**
@@ -197,6 +202,19 @@ public final class Packets {
         static final Schema<FileGone> SCHEMA = Schema.<FileGone>builder()
                 .require("file", FILE, FileGone::file)
                 .build(v -> new FileGone(v.next()));
+    }
+
+    /**
+     * Tells how a painting looks after a player tried to change it.
+     * The position can be different, and everything stays as it was if there is not enough space
+     * @param id The number of the change
+     */
+    public record PaintingEdited(int id, Artwork artwork, PaintingStyle style) implements Packet {
+        static final Schema<PaintingEdited> SCHEMA = Schema.<PaintingEdited>builder()
+                .require("id", POSITIVE, PaintingEdited::id)
+                .require("artwork", Artwork.SCHEMA, PaintingEdited::artwork)
+                .require("style", PaintingStyle.SCHEMA, PaintingEdited::style)
+                .build(v -> new PaintingEdited(v.next(), v.next(), v.next()));
     }
 
     /**

@@ -1,7 +1,6 @@
 // `AtlasPage.java`: A big texture in video memory that holds many tiles
 package com.vividpaintings.client.tile;
 
-import com.vividpaintings.Config;
 import com.vividpaintings.client.PaintingClient;
 import com.vividpaintings.image.Pyramid;
 
@@ -26,8 +25,7 @@ final class AtlasPage {
 
     AtlasPage(int index) {
         this.index = index;
-        // Up close every original pixel is shown exactly as it is, unless the player prefers smooth pixels
-        this.texture = PaintingClient.platform().createTexture(index, SIZE, Config.client().smoothCloseUp);
+        this.texture = PaintingClient.platform().createTexture(index, SIZE);
     }
 
     /**

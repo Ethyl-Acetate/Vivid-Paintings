@@ -10,20 +10,19 @@ import java.util.regex.Pattern;
 
 /**
  * The look of a painting, this is everything a player can change in the menu
- * <br>Some values are already part of the format but have no effect yet, they are marked with (*)
  * @param width      Width in blocks
  * @param height     Height in blocks
- * @param alignment  How the image is fitted into the blocks (*)
- * @param rotation   How often the image is rotated clockwise by 90 degrees (*)
- * @param mirror     Whether the image is mirrored (*)
- * @param offsetX    How far the painting is moved to the right, in 1/16 blocks (*)
- * @param offsetY    How far the painting is moved up, in 1/16 blocks (*)
+ * @param alignment  How the image is fitted into the blocks
+ * @param rotation   How often the image is rotated clockwise by 90 degrees
+ * @param mirror     Whether the image is mirrored, this happens after the rotation
+ * @param offsetX    How far the painting is moved to the right, in 1/16 blocks
+ * @param offsetY    How far the painting is moved up, in 1/16 blocks
  * @param frame      ID of the block the frame is made of, empty for no frame
- * @param background What is visible behind the image, one of the constants below or the ID of a block (*)
+ * @param background What is visible behind the image, one of the constants below or the ID of a block
  * @param glow       Whether it is brighter than its surroundings
  * @param flat       Whether only the image is shown, like a sticker without a canvas
- * @param twoSided   Whether a sticker can be seen from behind (*)
- * @param filter     How the pixels look up close (*)
+ * @param twoSided   Whether a sticker can be seen from behind, has no effect on other paintings
+ * @param filter     How the pixels look up close
  */
 public record PaintingStyle(int width, int height, Alignment alignment, int rotation, Mirroring mirror, int offsetX, int offsetY,
                             String frame, String background, Glow glow, boolean flat, boolean twoSided, Filter filter) {
@@ -38,10 +37,10 @@ public record PaintingStyle(int width, int height, Alignment alignment, int rota
     public static final String WHITE = "white";
     public static final String BLACK = "black";
 
-    // The block behind every image
+    // The normal background, also used if there is no image yet
     public static final String CANVAS = "minecraft:white_wool";
 
-    // The blocks a frame can be made of, each Minecraft version only offers the ones it has
+    // Blocks that look good as a frame, they are offered first. Each Minecraft version only offers the ones it has
     public static final List<String> FRAMES = List.of(
             "minecraft:oak_planks", "minecraft:spruce_planks", "minecraft:birch_planks", "minecraft:jungle_planks",
             "minecraft:acacia_planks", "minecraft:dark_oak_planks", "minecraft:mangrove_planks", "minecraft:cherry_planks",
@@ -57,8 +56,11 @@ public record PaintingStyle(int width, int height, Alignment alignment, int rota
     // The ID of a block, always with the name of its mod
     private static final Predicate<String> BLOCK_ID = Pattern.compile("^[a-z0-9_.-]+:[a-z0-9_./-]+\\z").asPredicate();
 
-    // The largest offset in both directions, in 1/16 blocks
-    private static final int MAX_OFFSET = MAX_SIZE * 16;
+    // Steps per block when moving a painting
+    public static final int STEPS = 16;
+
+    // The largest offset in both directions. `PaintingShape` has a stricter limit, which depends on the size
+    private static final int MAX_OFFSET = MAX_SIZE * STEPS;
 
     public static final PaintingStyle DEFAULT = new PaintingStyle(1, 1, Alignment.FIT, 0, Mirroring.NONE, 0, 0,
             FRAMES.get(0), CANVAS, Glow.OFF, false, false, Filter.DEFAULT);
@@ -82,15 +84,15 @@ public record PaintingStyle(int width, int height, Alignment alignment, int rota
 
     public enum Alignment {
         FIT, // The painting gets smaller until it has the shape of the image
-        STRETCH,
+        STRETCH, // The image takes the shape of the painting
         FILL, // The image keeps its shape, the empty space shows the background
-        CROP
+        CROP // The image keeps its shape and everything outside of the painting is cut off
     }
 
     public enum Mirroring {
         NONE,
-        HORIZONTAL,
-        VERTICAL
+        HORIZONTAL, // Left and right are swapped
+        VERTICAL // Top and bottom are swapped
     }
 
     public enum Glow {
@@ -105,20 +107,47 @@ public record PaintingStyle(int width, int height, Alignment alignment, int rota
         SMOOTH
     }
 
+    /**
+     * Check whether a text can be the ID of a block, it does not have to exist
+     */
+    public static boolean isBlock(String id) {
+        return id.length() <= MAX_ID && BLOCK_ID.test(id);
+    }
+
     private static boolean isFrame(String id) {
-        return id.isEmpty() || FRAMES.contains(id);
+        return id.isEmpty() || isBlock(id);
     }
 
     private static boolean isBackground(String value) {
-        return value.equals(TRANSPARENT) || value.equals(WHITE) || value.equals(BLACK) || BLOCK_ID.test(value);
+        return value.equals(TRANSPARENT) || value.equals(WHITE) || value.equals(BLACK) || isBlock(value);
     }
 
     public PaintingStyle withSize(int newWidth, int newHeight) {
         return new PaintingStyle(newWidth, newHeight, alignment, rotation, mirror, offsetX, offsetY, frame, background, glow, flat, twoSided, filter);
     }
 
+    public PaintingStyle withAlignment(Alignment value) {
+        return new PaintingStyle(width, height, value, rotation, mirror, offsetX, offsetY, frame, background, glow, flat, twoSided, filter);
+    }
+
+    public PaintingStyle withRotation(int value) {
+        return new PaintingStyle(width, height, alignment, value, mirror, offsetX, offsetY, frame, background, glow, flat, twoSided, filter);
+    }
+
+    public PaintingStyle withMirror(Mirroring value) {
+        return new PaintingStyle(width, height, alignment, rotation, value, offsetX, offsetY, frame, background, glow, flat, twoSided, filter);
+    }
+
+    public PaintingStyle withOffset(int newX, int newY) {
+        return new PaintingStyle(width, height, alignment, rotation, mirror, newX, newY, frame, background, glow, flat, twoSided, filter);
+    }
+
     public PaintingStyle withFrame(String value) {
         return new PaintingStyle(width, height, alignment, rotation, mirror, offsetX, offsetY, value, background, glow, flat, twoSided, filter);
+    }
+
+    public PaintingStyle withBackground(String value) {
+        return new PaintingStyle(width, height, alignment, rotation, mirror, offsetX, offsetY, frame, value, glow, flat, twoSided, filter);
     }
 
     public PaintingStyle withGlow(Glow value) {
@@ -127,6 +156,40 @@ public record PaintingStyle(int width, int height, Alignment alignment, int rota
 
     public PaintingStyle withFlat(boolean value) {
         return new PaintingStyle(width, height, alignment, rotation, mirror, offsetX, offsetY, frame, background, glow, value, twoSided, filter);
+    }
+
+    public PaintingStyle withTwoSided(boolean value) {
+        return new PaintingStyle(width, height, alignment, rotation, mirror, offsetX, offsetY, frame, background, glow, flat, value, filter);
+    }
+
+    public PaintingStyle withFilter(Filter value) {
+        return new PaintingStyle(width, height, alignment, rotation, mirror, offsetX, offsetY, frame, background, glow, flat, twoSided, value);
+    }
+
+    /**
+     * Turn the image clockwise by 90 degrees, as seen by someone looking at the painting
+     */
+    public PaintingStyle turned() {
+        // The image is mirrored after it was rotated, and in a mirror everything turns the other way around
+        PaintingStyle turned = withRotation((rotation + (mirror == Mirroring.NONE ? 1 : 3)) % 4);
+        // If the painting has the shape of the image, it turns together with it
+        return alignment == Alignment.FIT ? turned.withSize(height, width) : turned;
+    }
+
+    /**
+     * Check whether width and height of the image are swapped by its rotation
+     */
+    public boolean isSideways() {
+        return rotation % 2 == 1;
+    }
+
+    /**
+     * Choose the size that matches the shape of an image best
+     * @param side The longer side in blocks
+     */
+    public PaintingStyle fittedTo(Artwork artwork, int side) {
+        int[] blocks = isSideways() ? fitBlocks(artwork.height(), artwork.width(), side) : fitBlocks(artwork.width(), artwork.height(), side);
+        return withSize(blocks[0], blocks[1]);
     }
 
     public boolean hasFrame() {

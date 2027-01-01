@@ -8,7 +8,13 @@ Minecraft 模组：上传自己的图片并挂在墙上。
 - 放到墙、地板或天花板上，右键打开画廊。
 - 上传：把文件拖进窗口、点“选择文件”，或粘贴路径 / 网址。支持 PNG、JPEG、WebP；BMP 和 GIF（只取第一帧）会转成无损 PNG。
 - 画廊里左键使用图片，右键查看大图、隐藏或删除。
-- “尺寸与画框”里可以调整大小（最大 16 格）、画框、发光和贴纸模式。
+- “外观”里可以调整：
+  - 大小（最大 16 格）和位置（每次 1/16 格）。放大后碰到旁边的画时会自动避让
+  - 对齐方式：保持图片比例，或者用拉伸、填充、裁剪占满整数格
+  - 旋转和翻转，只影响这幅画，不修改图片文件
+  - 画框和背景：可以用任意方块，包括其他模组的
+  - 发光、贴纸模式、贴纸背面可见，以及贴近看时像素是锐利还是平滑
+- 潜行右键会穿过画，作用于后面的方块。例如空手潜行右键，可以打开藏在画后面的箱子。
 
 服务器和客户端都要安装。
 
@@ -18,7 +24,7 @@ Minecraft 模组：上传自己的图片并挂在墙上。
 
 - 上传的文件原样保存和传输，不重新编码，只删除定位、拍摄设备等隐私信息。
 - 近看时显示原始像素；远看时使用按 2 倍逐级缩小的版本，避免闪烁。
-- 图片不裁剪、不拉伸，画会自动贴合图片比例。
+- 默认不裁剪、不拉伸，画会自动贴合图片比例。
 
 ## 性能
 
@@ -42,10 +48,11 @@ Minecraft 模组：上传自己的图片并挂在墙上。
 | `server.moderatorPermissionLevel` | 2 | 管理他人图片所需的权限等级 |
 | `server.megabytesPerSecondPerPlayer` | 4 | 每位玩家的下载限速 |
 | `server.megabytesPerSecondTotal` | 20 | 服务器总下载限速 |
+| `server.maxAvoidBlocks` | 2 | 调整尺寸时，画最多移动几格来避让旁边的画（0～8） |
 | `client.videoMemoryMegabytes` | 512 | 显存上限，按需占用，不足时自动降低清晰度 |
 | `client.diskCacheMegabytes` | 4096 | 本地磁盘缓存上限 |
 | `client.tileUploadsPerFrame` | 4 | 每帧最多上传多少小块 |
-| `client.smoothCloseUp` | false | 贴近看时是否平滑像素 |
+| `client.smoothCloseUp` | false | 贴近看时是否平滑像素，每幅画可以在“外观”里单独设置 |
 
 图片保存在 `<存档>/vividpaintings/`，没有任何记录引用的文件会自动删除。客户端缓存在 `<游戏目录>/vividpaintings_cache/`，按服务器分开存放，可以随时删除。
 
@@ -67,6 +74,8 @@ gradlew :forge-1.16.5:build -PoldVersions
 gradlew :forge-1.16.5:runSelftest -PoldVersions
 gradlew :forge-1.7.10:runObfClient -PoldVersions -Pselftest   # 用打包好的 jar 在真正的 1.7.10 里检查
 ```
+
+设置环境变量 `SELFTEST_ONLY=look` 后，1.21.1 的 `runSelftest` 只检查外观、样式界面和实体查找性能，大约一分半钟；设置为 `search` 时只测实体查找性能。
 
 `runSelftest` 从 `fabric/runs/selftest/images` 读取测试图片，截图写到 `<加载器>/runs/selftest/output`。
 

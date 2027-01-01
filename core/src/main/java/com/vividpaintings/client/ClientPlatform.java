@@ -6,6 +6,7 @@ import com.vividpaintings.client.gui.Text;
 import com.vividpaintings.client.tile.AtlasTexture;
 
 import java.nio.file.Path;
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -38,11 +39,10 @@ public interface ClientPlatform {
 
     /**
      * Create an empty texture with a second level that has half the size
-     * @param index  A number that is different for each texture
-     * @param size   The side length in pixels
-     * @param smooth Whether pixels are blended when they are bigger than the ones of the screen
+     * @param index A number that is different for each texture
+     * @param size  The side length in pixels
      */
-    AtlasTexture createTexture(int index, int size, boolean smooth);
+    AtlasTexture createTexture(int index, int size);
 
     /**
      * Show a menu
@@ -57,9 +57,14 @@ public interface ClientPlatform {
     Menu menu();
 
     /**
-     * Check whether a block exists in this Minecraft version
+     * Get the IDs of all blocks that a painting can be made of, including the ones of other mods
      */
-    boolean hasBlock(String id);
+    List<String> blocks();
 
     Text blockName(String id);
+
+    /**
+     * Translate a text to the current language
+     */
+    String translate(Text text);
 }

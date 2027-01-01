@@ -3,10 +3,12 @@ package com.vividpaintings.entity;
 
 import com.vividpaintings.VividPaintings;
 import com.vividpaintings.client.ClientPainting;
+import com.vividpaintings.client.GameClient;
 import com.vividpaintings.client.PaintingClient;
 import com.vividpaintings.data.Json;
 import com.vividpaintings.forge.VividPaintingsForge;
 import com.vividpaintings.network.Packets;
+import com.vividpaintings.painting.Obstruction;
 import com.vividpaintings.painting.PaintingShape;
 import com.vividpaintings.painting.PaintingState;
 import com.vividpaintings.painting.PaintingStyle;
@@ -17,6 +19,7 @@ import net.minecraft.entity.Entity;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NBTTagCompound;
+import net.minecraft.util.AxisAlignedBB;
 import net.minecraft.util.ChunkCoordinates;
 import net.minecraft.util.DamageSource;
 import net.minecraft.util.MathHelper;
@@ -24,6 +27,8 @@ import net.minecraft.util.MovingObjectPosition;
 import net.minecraft.world.World;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * The class of Minecraft for things on a wall only supports walls and small sizes in this version, so we do everything ourselves
@@ -34,6 +39,9 @@ public class PaintingEntity extends Entity implements ClientPainting {
     private static final int BLOCK_X = 11;
     private static final int BLOCK_Y = 12;
     private static final int BLOCK_Z = 13;
+
+    // The render type of blocks that can not be seen
+    private static final int INVISIBLE = -1;
 
     // Ticks between two checks whether the wall still exists, the same as for vanilla paintings
     private static final int CHECK_INTERVAL = 100;
@@ -103,7 +111,7 @@ public class PaintingEntity extends Entity implements ClientPainting {
             state = PaintingState.DEFAULT;
         }
 
-        PaintingShape shape = shape();
+        PaintingShape shape = shapeOf(state);
         // Also change the old position, so the painting does not slide to its new place
         prevPosX = lastTickPosX = posX = shape.center().x;
         prevPosY = lastTickPosY = posY = shape.center().y;
@@ -126,10 +134,10 @@ public class PaintingEntity extends Entity implements ClientPainting {
     }
 
     /**
-     * Get the place the painting takes up
+     * Get the place the painting would take up with another state
      */
-    public PaintingShape shape() {
-        return PaintingShape.of(state, knownBlock.posX, knownBlock.posY, knownBlock.posZ);
+    public PaintingShape shapeOf(PaintingState otherState) {
+        return PaintingShape.of(otherState, knownBlock.posX, knownBlock.posY, knownBlock.posZ);
     }
 
     @Override
@@ -195,10 +203,34 @@ public class PaintingEntity extends Entity implements ClientPainting {
         if (!block.getMaterial().isSolid() && !BlockRedstoneDiode.isRedstoneRepeaterBlockID(block)) return false;
 
         // It must not cover another painting on the same side
-        for (Object other : worldObj.getEntitiesWithinAABB(PaintingEntity.class, boundingBox.contract(1.0E-3, 1.0E-3, 1.0E-3))) {
-            if (other != this && ((PaintingEntity) other).state().facing() == state.facing()) return false;
+        return neighbors(shapeOf(state)).isEmpty();
+    }
+
+    /**
+     * Get the places of all other paintings that look to the same side and are at least partly within an area
+     */
+    public List<PaintingShape> neighbors(PaintingShape area) {
+        // Paintings that only touch each other do not count
+        AxisAlignedBB box = AxisAlignedBB.getBoundingBox(area.minX(), area.minY(), area.minZ(), area.maxX(), area.maxY(), area.maxZ())
+                .contract(1.0E-3, 1.0E-3, 1.0E-3);
+        List<PaintingShape> shapes = new ArrayList<>();
+        for (Object other : worldObj.getEntitiesWithinAABB(PaintingEntity.class, box)) {
+            PaintingEntity painting = (PaintingEntity) other;
+            if (painting != this && painting.state().facing() == state.facing()) {
+                shapes.add(painting.shapeOf(painting.state()));
+            }
         }
-        return true;
+        return shapes;
+    }
+
+    @Override
+    public Obstruction obstruction() {
+        return Obstruction.of(shapeOf(state()), (x, y, z) -> {
+            Block block = worldObj.getBlock(x, y, z);
+            if (block.isOpaqueCube()) return Obstruction.FULL;
+            // Air and water do not hide anything
+            return block.getRenderType() == INVISIBLE || block.getMaterial().isLiquid() ? Obstruction.NONE : Obstruction.PARTIAL;
+        });
     }
 
     /**
@@ -219,6 +251,8 @@ public class PaintingEntity extends Entity implements ClientPainting {
      */
     @Override
     public boolean interactFirst(EntityPlayer player) {
+        // While sneaking the painting is ignored, so it can hide a chest. The rest is up to the block behind it
+        if (player.isSneaking()) return worldObj.isRemote && GameClient.useBlockBehind();
         if (!canBeEditedBy(player)) return false;
 
         if (worldObj.isRemote) {

@@ -3,7 +3,9 @@ package com.vividpaintings.entity;
 
 import com.vividpaintings.Content;
 import com.vividpaintings.client.ClientPainting;
+import com.vividpaintings.client.GameClient;
 import com.vividpaintings.client.PaintingClient;
+import com.vividpaintings.painting.Obstruction;
 import com.vividpaintings.painting.PaintingShape;
 import com.vividpaintings.painting.PaintingState;
 import com.vividpaintings.painting.Side;
@@ -25,10 +27,14 @@ import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.DiodeBlock;
 import net.minecraft.world.level.block.Mirror;
+import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.entity.EntityInLevelCallback;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+
+import java.util.List;
 
 public class PaintingEntity extends BlockAttachedEntity implements ClientPainting {
     // Everything about the painting in the same form as it is saved
@@ -36,6 +42,8 @@ public class PaintingEntity extends BlockAttachedEntity implements ClientPaintin
 
     // The content of `STATE`, so it does not have to be read again in each frame
     private PaintingState state = PaintingState.DEFAULT;
+
+    private boolean inLevel; // Whether the painting is a part of the world, and not only about to be placed
 
     public PaintingEntity(EntityType<? extends PaintingEntity> type, Level level) {
         super(type, level);
@@ -113,9 +121,43 @@ public class PaintingEntity extends BlockAttachedEntity implements ClientPaintin
         // This is also called by the constructor of `Entity`, when nothing is set up yet
         if (pos == null || state == null) return;
 
-        PaintingShape shape = PaintingShape.of(state, pos.getX(), pos.getY(), pos.getZ());
+        PaintingShape shape = shapeOf(state);
         setPosRaw(shape.center().x, shape.center().y, shape.center().z);
-        setBoundingBox(new AABB(shape.minX(), shape.minY(), shape.minZ(), shape.maxX(), shape.maxY(), shape.maxZ()));
+        setBoundingBox(toBox(shape));
+        // The size could have changed
+        if (inLevel) {
+            BigPaintings.of(level()).update(this, true);
+        }
+    }
+
+    /**
+     * Called when the painting is added to the world or removed from it, for any reason
+     */
+    @Override
+    public void setLevelCallback(EntityInLevelCallback callback) {
+        super.setLevelCallback(callback);
+        inLevel = callback != EntityInLevelCallback.NULL && !isRemoved();
+        BigPaintings.of(level()).update(this, inLevel);
+    }
+
+    /**
+     * Get the place the painting would take up with another state
+     */
+    public PaintingShape shapeOf(PaintingState otherState) {
+        return PaintingShape.of(otherState, pos.getX(), pos.getY(), pos.getZ());
+    }
+
+    private static AABB toBox(PaintingShape shape) {
+        return new AABB(shape.minX(), shape.minY(), shape.minZ(), shape.maxX(), shape.maxY(), shape.maxZ());
+    }
+
+    /**
+     * Get all other paintings that look to the same side and are at least partly within an area
+     */
+    public List<PaintingEntity> neighbors(PaintingShape area) {
+        // Paintings that only touch each other do not count
+        return level().getEntitiesOfClass(PaintingEntity.class, toBox(area).deflate(1.0E-3),
+                other -> other != this && other.getFacing() == getFacing());
     }
 
     /**
@@ -142,8 +184,18 @@ public class PaintingEntity extends BlockAttachedEntity implements ClientPaintin
         if (!state.isSolid() && !DiodeBlock.isDiode(state)) return false;
 
         // It must not cover another painting on the same side
-        return level().getEntitiesOfClass(PaintingEntity.class, getBoundingBox().deflate(1.0E-3),
-                other -> other != this && other.getFacing() == getFacing()).isEmpty();
+        return neighbors(shapeOf(this.state)).isEmpty();
+    }
+
+    @Override
+    public Obstruction obstruction() {
+        return Obstruction.of(shapeOf(state), (x, y, z) -> {
+            BlockPos block = new BlockPos(x, y, z);
+            BlockState blockState = level().getBlockState(block);
+            if (blockState.isSolidRender(level(), block)) return Obstruction.FULL;
+            // Air, water and light blocks do not hide anything
+            return blockState.getRenderShape() == RenderShape.INVISIBLE ? Obstruction.NONE : Obstruction.PARTIAL;
+        });
     }
 
     /**
@@ -155,6 +207,10 @@ public class PaintingEntity extends BlockAttachedEntity implements ClientPaintin
 
     @Override
     public InteractionResult interact(Player player, InteractionHand hand) {
+        // While sneaking the painting is ignored, so it can hide a chest. The rest is up to the block behind it
+        if (player.isSecondaryUseActive()) {
+            return level().isClientSide ? GameClient.useBlockBehind(hand) : InteractionResult.PASS;
+        }
         if (!canBeEditedBy(player)) return InteractionResult.PASS;
 
         if (level().isClientSide && hand == InteractionHand.MAIN_HAND) {

@@ -1,137 +1,188 @@
-// `StyleMenu.java`: Changes size and frame of a painting, which stays visible next to the menu
+// `StyleMenu.java`: Changes how a painting looks, which stays visible next to the menu
 package com.vividpaintings.client.gui;
 
-import com.vividpaintings.client.ClientPainting;
-import com.vividpaintings.client.PaintingClient;
 import com.vividpaintings.network.Packets;
 import com.vividpaintings.painting.Artwork;
+import com.vividpaintings.painting.Obstruction;
 import com.vividpaintings.painting.PaintingStyle;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
+import java.util.Locale;
+import java.util.function.Function;
 
 public class StyleMenu extends Menu {
-    private static final int PANEL = 170;
-    private static final int MARGIN = 8;
+    // The menu has to fit on a screen with a height of 240, which is the smallest one of Minecraft
+    static final int PANEL = 186;
+    static final int MARGIN = 8;
+    static final int INNER = PANEL - 2 * MARGIN;
 
-    // Size and distance of the frame buttons
-    private static final int CELL = 19;
-    private static final int COLUMNS = 8;
+    // Two widgets next to each other
+    private static final int HALF = INNER / 2 - 1;
+    private static final int SECOND = MARGIN + INNER - HALF;
 
-    // Ticks between two changes that are sent, a slider creates many more while it is moved
-    private static final int SEND_INTERVAL = 2;
+    private static final int ROW = 22;
 
-    private final Artwork artwork;
-    private PaintingStyle style;
-    private int frameLabelY;
-    private boolean unsent;
-    private int sendTimer;
+    // The side length of the preview of a block
+    private static final int ICON = 16;
+
+    // Ticks between two checks whether blocks were placed in front of the painting
+    private static final int CHECK_INTERVAL = 10;
+
+    private final StyleEditor editor;
+    private final List<Arrow> arrows = new ArrayList<>();
+    private MenuHost.Control resetButton;
+    private Obstruction obstruction = Obstruction.NONE;
+    private int checkTimer;
+    private int blocksY; // Where the buttons for frame and background are
 
     /**
-     * Constructor
-     * <br>Image and style are passed separately, as the changes of the server have not arrived at the painting yet
+     * A button that moves the painting
      */
-    public StyleMenu(ClientPainting painting, Artwork artwork, PaintingStyle style) {
-        super(Text.of("style"), painting);
-        this.artwork = artwork;
-        this.style = style;
+    private record Arrow(MenuHost.Control button, int x, int y) {
+    }
+
+    StyleMenu(StyleEditor editor) {
+        super(Text.of("style"), editor.painting());
+        this.editor = editor;
     }
 
     @Override
     protected void build() {
-        int inner = PANEL - 2 * MARGIN;
-        int y = 24;
+        PaintingStyle style = editor.style();
+        Artwork artwork = editor.artwork();
+        obstruction = painting.obstruction();
 
-        // 1. The size, images keep their shape so they only have one slider
-        if (artwork.isBlank()) {
-            host.slider(MARGIN, y, inner, 1, PaintingStyle.MAX_SIZE, style.width(), v -> Text.of("width", v), v -> apply(style.withSize(v, style.height())));
-            y += 24;
-            host.slider(MARGIN, y, inner, 1, PaintingStyle.MAX_SIZE, style.height(), v -> Text.of("height", v), v -> apply(style.withSize(style.width(), v)));
+        // 1. The size, there is only one slider if the painting has the shape of the image
+        int y = 20;
+        if (artwork.isBlank() || style.alignment() != PaintingStyle.Alignment.FIT) {
+            host.slider(MARGIN, y, HALF, 1, PaintingStyle.MAX_SIZE, style.width(), v -> Text.of("width", v),
+                    v -> apply(editor.style().withSize(v, editor.style().height())));
+            host.slider(SECOND, y, HALF, 1, PaintingStyle.MAX_SIZE, style.height(), v -> Text.of("height", v),
+                    v -> apply(editor.style().withSize(editor.style().width(), v)));
         } else {
-            host.slider(MARGIN, y, inner, 1, PaintingStyle.MAX_SIZE, Math.max(style.width(), style.height()), v -> {
-                int[] blocks = PaintingStyle.fitBlocks(artwork.width(), artwork.height(), v);
-                return Text.of("size", blocks[0], blocks[1]);
-            }, v -> {
-                int[] blocks = PaintingStyle.fitBlocks(artwork.width(), artwork.height(), v);
-                apply(style.withSize(blocks[0], blocks[1]));
-            });
+            host.slider(MARGIN, y, INNER, 1, PaintingStyle.MAX_SIZE, Math.max(style.width(), style.height()), v -> {
+                PaintingStyle fitted = editor.style().fittedTo(editor.artwork(), v);
+                return Text.of("size", fitted.width(), fitted.height());
+            }, v -> apply(editor.style().fittedTo(editor.artwork(), v)));
         }
-        y += 24;
 
-        // 2. Switches
+        // 2. How the image is placed, this makes no difference without an image
+        y += ROW;
+        choice(MARGIN, y, INNER, "alignment", PaintingStyle.Alignment.values(), PaintingStyle::alignment, value -> {
+            PaintingStyle changed = editor.style().withAlignment(value);
+            // The painting gets the shape of the image again
+            boolean fit = value == PaintingStyle.Alignment.FIT;
+            return fit ? changed.fittedTo(editor.artwork(), Math.max(changed.width(), changed.height())) : changed;
+        }).setEnabled(!artwork.isBlank());
+        y += ROW;
+        // The angle is not shown, as it would seem to go backwards if the image is mirrored
+        host.button(MARGIN, y, HALF, Text.of("rotation"), () -> {
+            apply(editor.style().turned());
+            // The size can be different now
+            host.rebuild();
+        }).setHint(Text.of("rotation_hint")).setEnabled(!artwork.isBlank());
+        choice(SECOND, y, HALF, "mirror", PaintingStyle.Mirroring.values(), PaintingStyle::mirror, value -> editor.style().withMirror(value))
+                .setEnabled(!artwork.isBlank());
+
+        // 3. The position
+        y += ROW;
+        arrows.clear();
+        addArrow(0, y, "\u2190", -1, 0);
+        addArrow(1, y, "\u2192", 1, 0);
+        addArrow(2, y, "\u2191", 0, 1);
+        addArrow(3, y, "\u2193", 0, -1);
+        int resetX = MARGIN + 4 * ROW;
+        resetButton = host.button(resetX, y, MARGIN + INNER - resetX, Text.of("offset", 0, 0), () -> move(-editor.offsetX(), -editor.offsetY()))
+                .setHint(Text.of("offset_hint"));
+        updatePosition();
+
+        // 4. Frame and background, each with a picture of the block next to its button
+        y += ROW;
+        blocksY = y;
+        host.button(MARGIN, y, HALF - ICON - 4, Text.of("frame"), () -> open(new BlockMenu(editor, false))).setEnabled(!style.flat());
+        host.button(SECOND, y, HALF - ICON - 4, Text.of("background"), () -> open(new BlockMenu(editor, true)))
+                .setHint(Text.of("background_hint")).setEnabled(!style.flat());
+
+        // 5. Everything else
+        y += ROW;
+        choice(MARGIN, y, INNER, "filter", PaintingStyle.Filter.values(), PaintingStyle::filter, value -> editor.style().withFilter(value));
+        y += ROW;
         host.checkbox(MARGIN, y, Text.of("glowing"), style.glow() != PaintingStyle.Glow.OFF,
-                value -> apply(style.withGlow(value ? PaintingStyle.Glow.IMAGE : PaintingStyle.Glow.OFF))).setHint(Text.of("glowing_hint"));
-        y += host.checkboxHeight() + 2;
-        host.checkbox(MARGIN, y, Text.of("flat"), style.flat(), value -> {
-            apply(style.withFlat(value));
-            // The frame buttons depend on this
+                value -> apply(editor.style().withGlow(value ? PaintingStyle.Glow.IMAGE : PaintingStyle.Glow.OFF))).setHint(Text.of("glowing_hint"));
+        host.checkbox(SECOND, y, Text.of("flat"), style.flat(), value -> {
+            apply(editor.style().withFlat(value));
+            // Other widgets depend on this
             host.rebuild();
         }).setHint(Text.of("flat_hint"));
-        frameLabelY = y + 26;
-        y += 38;
+        y += host.checkboxHeight() + 1;
+        host.checkbox(MARGIN, y, Text.of("two_sided"), style.twoSided(), value -> apply(editor.style().withTwoSided(value)))
+                .setHint(Text.of("two_sided_hint")).setEnabled(style.flat());
 
-        // 3. The frames, the first one is no frame at all
-        List<String> frames = new ArrayList<>(List.of(""));
-        for (String frame : PaintingStyle.FRAMES) {
-            if (PaintingClient.platform().hasBlock(frame)) {
-                frames.add(frame);
-            }
-        }
-        for (int i = 0; i < frames.size(); i++) {
-            addFrameButton(MARGIN + i % COLUMNS * CELL, y + i / COLUMNS * CELL, frames.get(i));
-        }
-
-        host.button(MARGIN, height - 28, inner / 2 - 2, Text.of("gallery"), super::close);
-        host.button(MARGIN + inner / 2 + 2, height - 28, inner / 2 - 2, Text.of("done"), this::close);
+        host.button(MARGIN, height - 24, HALF, Text.of("gallery"), super::close);
+        host.button(SECOND, height - 24, HALF, Text.of("done"), this::close);
     }
 
     /**
-     * A helper function to add a button that shows the block a frame is made of
-     * @param frame The ID of the block, empty for no frame
+     * A helper function to add a button that goes to the next option with each click
+     * @param key    The name of the button, the names of the options start with it
+     * @param getter Gets the current option
+     * @param change Creates the style with another option
      */
-    private void addFrameButton(int x, int y, String frame) {
-        int size = CELL - 1;
-        Text name = frame.isEmpty() ? Text.of("no_frame") : PaintingClient.platform().blockName(frame);
-        host.customButton(x, y, size, size, name, (canvas, hovered) -> {
-            boolean selected = frame.equals(style.frame());
-            canvas.fill(x, y, x + size, y + size, selected ? 0xFFFFFFFF : hovered ? 0xFFAAAAAA : 0xFF303030);
-            if (frame.isEmpty()) {
-                canvas.fill(x + 1, y + 1, x + size - 1, y + size - 1, 0xFF101010);
-                canvas.centeredText(Text.literal("x"), x + size / 2, y + 5, Text.GRAY);
-            } else {
-                canvas.block(frame, x + 1, y + 1);
-            }
-            if (style.flat()) {
-                canvas.fill(x, y, x + size, y + size, 0xA0101010);
-            }
-        }, () -> apply(style.withFrame(frame))).setHint(name).setEnabled(!style.flat());
+    private <E extends Enum<E>> MenuHost.Control choice(int x, int y, int width, String key, E[] options, Function<PaintingStyle, E> getter,
+                                                        Function<E, PaintingStyle> change) {
+        String option = key + "." + getter.apply(editor.style()).name().toLowerCase(Locale.ROOT);
+        return host.button(x, y, width, Text.of(option), () -> {
+            int next = (getter.apply(editor.style()).ordinal() + 1) % options.length;
+            apply(change.apply(options[next]));
+            host.rebuild();
+        }).setHint(Text.of(key + "_hint"));
     }
 
-    private void apply(PaintingStyle newStyle) {
-        style = newStyle;
-        unsent = true;
-        send();
+    private void addArrow(int column, int y, String label, int stepsX, int stepsY) {
+        MenuHost.Control button = host.button(MARGIN + column * ROW, y, ROW - 2, Text.literal(label), () -> move(stepsX, stepsY));
+        arrows.add(new Arrow(button.setHint(Text.of("move_hint")), stepsX, stepsY));
+    }
+
+    private void apply(PaintingStyle style) {
+        editor.apply(style);
+        updatePosition();
+    }
+
+    private void move(int x, int y) {
+        editor.move(x, y);
+        updatePosition();
     }
 
     /**
-     * A helper function to send the newest style, unless the last one was sent just before
+     * Helper to update all buttons that depend on the position
      */
-    private void send() {
-        if (!unsent || sendTimer > 0) return;
+    private void updatePosition() {
+        for (Arrow arrow : arrows) {
+            arrow.button.setEnabled(editor.canMove(arrow.x, arrow.y));
+        }
+        resetButton.setLabel(Text.of("offset", editor.offsetX(), editor.offsetY()));
+        resetButton.setEnabled(editor.offsetX() != 0 || editor.offsetY() != 0);
+    }
 
-        unsent = false;
-        sendTimer = SEND_INTERVAL;
-        PaintingClient.send(new Packets.EditPainting(painting.entityId(), Optional.empty(), style));
+    @Override
+    public void edited(Packets.PaintingEdited result) {
+        if (editor.receive(result)) {
+            // Show what the painting really looks like
+            host.rebuild();
+        } else {
+            updatePosition();
+        }
     }
 
     @Override
     public void tick() {
         super.tick();
-        if (sendTimer > 0) {
-            sendTimer--;
+        editor.tick();
+        if (checkTimer++ >= CHECK_INTERVAL) {
+            checkTimer = 0;
+            obstruction = painting.obstruction();
         }
-        send();
     }
 
     /**
@@ -145,8 +196,7 @@ public class StyleMenu extends Menu {
     @Override
     public void closed() {
         // Do not lose the last change
-        sendTimer = 0;
-        send();
+        editor.finish();
     }
 
     /**
@@ -159,7 +209,18 @@ public class StyleMenu extends Menu {
 
     @Override
     public void draw(Canvas canvas, int mouseX, int mouseY) {
-        canvas.text(title(), MARGIN, 10, Text.WHITE);
-        canvas.text(Text.of("frame"), MARGIN, frameLabelY, style.flat() ? Text.GRAY : Text.WHITE);
+        canvas.text(title(), MARGIN, 7, Text.WHITE);
+
+        // 1. The blocks that are used at the moment
+        PaintingStyle style = editor.style();
+        BlockMenu.drawOption(canvas, style.frame(), MARGIN + HALF - ICON - 1, blocksY + 2, !style.flat());
+        BlockMenu.drawOption(canvas, style.background(), SECOND + HALF - ICON - 1, blocksY + 2, !style.flat());
+
+        // 2. Blocks that were placed in front of the painting
+        if (obstruction == Obstruction.FULL) {
+            canvas.text(Text.of("hidden_by_blocks"), MARGIN, height - 36, Text.RED);
+        } else if (obstruction == Obstruction.PARTIAL) {
+            canvas.text(Text.of("covered_by_blocks"), MARGIN, height - 36, Text.GRAY);
+        }
     }
 }

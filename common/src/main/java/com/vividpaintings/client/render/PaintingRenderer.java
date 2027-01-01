@@ -4,7 +4,7 @@ package com.vividpaintings.client.render;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
-import com.vividpaintings.client.GameClient;
+import com.vividpaintings.client.BlockLook;
 import com.vividpaintings.client.tile.AtlasTexture;
 import com.vividpaintings.client.tile.PageTexture;
 import com.vividpaintings.entity.PaintingEntity;
@@ -26,6 +26,13 @@ import net.minecraft.world.phys.Vec3;
 import org.joml.Vector3d;
 
 public class PaintingRenderer extends EntityRenderer<PaintingEntity> {
+    // A texture of Minecraft that is completely white
+    private static final ResourceLocation WHITE_TEXTURE = ResourceLocation.withDefaultNamespace("textures/misc/white.png");
+
+    // Colors contain the opacity in the highest byte
+    private static final int OPAQUE = 0xFF000000;
+    private static final int WHITE = 0xFFFFFFFF;
+
     // The last known values of the main camera
     private static Viewer.Lens lens = Viewer.Lens.DEFAULT;
 
@@ -62,7 +69,8 @@ public class PaintingRenderer extends EntityRenderer<PaintingEntity> {
         private final MultiBufferSource buffers;
         private final int light;
         private VertexConsumer consumer;
-        private TextureAtlasSprite sprite; // null while drawing an image
+        private TextureAtlasSprite sprite; // null if the texture coordinates are already final
+        private int color = WHITE;
 
         private BufferTarget(PoseStack.Pose pose, MultiBufferSource buffers, int light) {
             this.pose = pose;
@@ -71,23 +79,41 @@ public class PaintingRenderer extends EntityRenderer<PaintingEntity> {
         }
 
         @Override
-        public void useImage(AtlasTexture texture, boolean transparent) {
-            ResourceLocation location = ((PageTexture) texture).location();
+        public void useImage(AtlasTexture texture, boolean transparent, boolean smooth) {
+            ResourceLocation location = ((PageTexture) texture).location(smooth);
             consumer = buffers.getBuffer(transparent ? RenderType.entityTranslucent(location) : RenderType.entitySolid(location));
             sprite = null;
+            color = WHITE;
+        }
+
+        /**
+         * Minecraft draws the sheets for blocks at the end, after all types it does not know in advance.
+         * Something behind a transparent image has to be drawn earlier, so it needs another type
+         */
+        @Override
+        public void useBlock(String id, boolean behindImage) {
+            BlockLook look = BlockLook.of(id);
+            consumer = buffers.getBuffer(switch (look.layer()) {
+                case SOLID -> behindImage ? RenderType.entityCutoutNoCull(InventoryMenu.BLOCK_ATLAS) : Sheets.solidBlockSheet();
+                case CUTOUT -> behindImage ? RenderType.entityCutoutNoCull(InventoryMenu.BLOCK_ATLAS) : Sheets.cutoutBlockSheet();
+                case TRANSLUCENT -> behindImage ? RenderType.entityTranslucent(InventoryMenu.BLOCK_ATLAS) : Sheets.translucentCullBlockSheet();
+            });
+            sprite = look.sprite();
+            color = OPAQUE | look.color();
         }
 
         @Override
-        public void useBlock(String id) {
-            consumer = buffers.getBuffer(Sheets.solidBlockSheet());
-            sprite = GameClient.sprite(id);
+        public void useColor(int newColor) {
+            consumer = buffers.getBuffer(RenderType.entitySolid(WHITE_TEXTURE));
+            sprite = null;
+            color = OPAQUE | newColor;
         }
 
         @Override
         public void vertex(double x, double y, double z, double u, double v, Side direction) {
             float textureU = sprite == null ? (float) u : sprite.getU((float) u);
             float textureV = sprite == null ? (float) v : sprite.getV((float) v);
-            consumer.addVertex(pose, (float) x, (float) y, (float) z).setColor(255, 255, 255, 255).setUv(textureU, textureV)
+            consumer.addVertex(pose, (float) x, (float) y, (float) z).setColor(color).setUv(textureU, textureV)
                     .setOverlay(OverlayTexture.NO_OVERLAY).setLight(light).setNormal(pose, direction.x, direction.y, direction.z);
         }
 

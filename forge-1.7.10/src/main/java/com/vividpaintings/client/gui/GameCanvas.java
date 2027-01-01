@@ -17,12 +17,13 @@ import org.lwjgl.opengl.GL11;
 import java.util.ArrayList;
 import java.util.List;
 
-record GameCanvas(MenuScreen screen) implements Canvas {
+public record GameCanvas(MenuScreen screen) implements Canvas {
     /**
      * Translate a text, colors are not supported by the prototype yet
      */
-    static String translate(Text text) {
-        return text.translated() ? I18n.format(text.value(), text.arguments().toArray()) : text.value();
+    public static String translate(Text text) {
+        // Each line of a language file is its own text, so new lines are written like in Java
+        return text.translated() ? I18n.format(text.value(), text.arguments().toArray()).replace("\\n", "\n") : text.value();
     }
 
     private static FontRenderer font() {
@@ -61,29 +62,31 @@ record GameCanvas(MenuScreen screen) implements Canvas {
     @Override
     public void block(String id, int x, int y) {
         Minecraft.getMinecraft().getTextureManager().bindTexture(TextureMap.locationBlocksTexture);
-        IIcon icon = BlockLook.icon(id);
-        quad(x, y, x + 16, y + 16, icon.getMinU(), icon.getMinV(), icon.getMaxU(), icon.getMaxV());
+        BlockLook look = BlockLook.of(id);
+        IIcon icon = look.icon();
+        quad(look.color(), x, y, x + 16, y + 16, icon.getMinU(), icon.getMinV(), icon.getMaxU(), icon.getMaxV());
     }
 
     @Override
     public void image(AtlasTexture texture, double x0, double y0, double x1, double y1, float u0, float v0, float u1, float v1) {
-        ((PageTexture) texture).bind();
-        quad(x0, y0, x1, y1, u0, v0, u1, v1);
+        ((PageTexture) texture).bind(true);
+        quad(0xFFFFFF, x0, y0, x1, y1, u0, v0, u1, v1);
     }
 
-    private static void quad(double x0, double y0, double x1, double y1, float u0, float v0, float u1, float v1) {
+    private static void quad(int color, double x0, double y0, double x1, double y1, float u0, float v0, float u1, float v1) {
         // Other code leaves these settings in any state
         GL11.glEnable(GL11.GL_TEXTURE_2D);
         GL11.glEnable(GL11.GL_BLEND);
         GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
-        GL11.glColor4f(1, 1, 1, 1);
         Tessellator tessellator = Tessellator.instance;
         tessellator.startDrawingQuads();
+        tessellator.setColorOpaque_I(color);
         tessellator.addVertexWithUV(x0, y1, 0, u0, v1);
         tessellator.addVertexWithUV(x1, y1, 0, u1, v1);
         tessellator.addVertexWithUV(x1, y0, 0, u1, v0);
         tessellator.addVertexWithUV(x0, y0, 0, u0, v0);
         tessellator.draw();
         GL11.glDisable(GL11.GL_BLEND);
+        GL11.glColor4f(1, 1, 1, 1);
     }
 }

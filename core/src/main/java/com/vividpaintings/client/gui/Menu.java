@@ -5,9 +5,6 @@ import com.vividpaintings.client.ClientPainting;
 import com.vividpaintings.client.PaintingClient;
 import com.vividpaintings.network.Packets;
 import com.vividpaintings.painting.GalleryEntry;
-import com.vividpaintings.painting.PaintingStyle;
-
-import java.util.Optional;
 
 public abstract class Menu {
     private final Text title;
@@ -75,6 +72,19 @@ public abstract class Menu {
     }
 
     /**
+     * Handle that the mouse wheel was turned
+     * @param direction 1 for down, -1 for up
+     */
+    public void scroll(int direction) {
+    }
+
+    /**
+     * Handle the answer of the server to a change of the painting
+     */
+    public void edited(Packets.PaintingEdited result) {
+    }
+
+    /**
      * Handle a file that was dropped onto the window
      */
     public void dropFile(String path) {
@@ -106,11 +116,11 @@ public abstract class Menu {
     }
 
     /**
-     * Show a picture of the gallery on the painting, in the size suggested by its owner
+     * Show a picture of the gallery on the painting, and let the player change how it looks
      */
     protected void use(GalleryEntry entry) {
-        PaintingStyle style = painting.state().style().withSize(entry.width(), entry.height());
-        PaintingClient.send(new Packets.EditPainting(painting.entityId(), Optional.of(entry.id()), style));
-        open(new StyleMenu(painting, entry.artwork(), style));
+        StyleEditor editor = new StyleEditor(painting);
+        editor.use(entry);
+        open(new StyleMenu(editor));
     }
 }

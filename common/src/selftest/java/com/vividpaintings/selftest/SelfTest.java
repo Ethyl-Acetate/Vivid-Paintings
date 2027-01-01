@@ -9,7 +9,9 @@ import com.vividpaintings.client.gui.UploadMenu;
 import com.vividpaintings.client.tile.ClientImages;
 import com.vividpaintings.client.tile.TileCache;
 import com.vividpaintings.entity.PaintingEntity;
+import com.vividpaintings.image.ImageCodec;
 import com.vividpaintings.image.ImageLimits;
+import com.vividpaintings.image.PixelBuffer;
 import com.vividpaintings.network.Packet;
 import com.vividpaintings.network.Packets;
 import com.vividpaintings.network.Protocol;
@@ -20,11 +22,14 @@ import com.vividpaintings.painting.PaintingStyle;
 import com.vividpaintings.server.GameServer;
 import com.vividpaintings.server.GameUser;
 import com.vividpaintings.server.PaintingServer;
+import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
-import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.AbstractButton;
+import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.GenericMessageScreen;
 import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.client.gui.screens.inventory.ContainerScreen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.Registries;
@@ -33,12 +38,15 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.Difficulty;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.LevelSettings;
 import net.minecraft.world.level.WorldDataConfiguration;
 import net.minecraft.world.level.levelgen.WorldOptions;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
+import net.minecraft.world.level.storage.LevelStorageSource;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.Vec3;
@@ -115,6 +123,15 @@ public final class SelfTest {
     private void run() throws Exception {
         waitUntil("title screen", () -> client.screen instanceof TitleScreen && client.getOverlay() == null);
         createWorld();
+        // A shortcut while working on something, as the whole test takes several minutes
+        String only = System.getenv("SELFTEST_ONLY");
+        if ("look".equals(only)) {
+            testLook();
+            return;
+        } else if ("search".equals(only)) {
+            measureSearch();
+            return;
+        }
 
         // 1. The way through the menus, as a player would do it
         PaintingEntity first = place(new BlockPos(0, GROUND + 8, 0));
@@ -159,8 +176,7 @@ public final class SelfTest {
         }
 
         // 3. Big paintings have to be usable everywhere, also far away from their center
-        // Known problem: Minecraft only searches for entities whose center is in a nearby section of the world,
-        // so two corners can not be clicked yet
+        // Minecraft itself only searches for entities whose center is in a nearby section of the world, so this tests our mixin
         PaintingStyle big = first.state().style();
         for (int side : new int[]{-1, 1}) {
             for (int end : new int[]{-1, 1}) {
@@ -224,7 +240,10 @@ public final class SelfTest {
             return null;
         });
 
-        // 6. Many big pictures at once
+        // 6. Everything that can be changed about the look
+        testLook();
+
+        // 7. Many big pictures at once
         look(new Vec3(0, GROUND + 11, 20), 180);
         settle();
         measure("empty wall");
@@ -250,7 +269,7 @@ public final class SelfTest {
         measure("50 pictures");
         screenshot("wall");
 
-        // 7. Fly towards the wall and along it, everything has to load on the way
+        // 8. Fly towards the wall and along it, everything has to load on the way
         synchronized (frames) {
             frames.clear();
         }
@@ -269,7 +288,7 @@ public final class SelfTest {
         measure("close to one picture");
         screenshot("close");
 
-        // 8. The gallery with content
+        // 9. The gallery with content
         onClient(() -> {
             PaintingClient.openMenu(clientPainting(wall.get(4)));
             return null;
@@ -278,7 +297,7 @@ public final class SelfTest {
         screenshot("gui_gallery");
         closeScreen();
 
-        // 9. Leave and join again, everything has to be there again
+        // 10. Leave and join again, everything has to be there again
         onClient(() -> {
             client.level.disconnect();
             client.disconnect(new GenericMessageScreen(Component.literal("Leaving")));
@@ -324,7 +343,7 @@ public final class SelfTest {
         });
         look(new Vec3(0, GROUND + 11, 20), 180);
 
-        // 10. Delete a picture, its painting has to become blank everywhere
+        // 11. Delete a picture, its painting has to become blank everywhere
         List<String> hashes = photos.get(24).files();
         onServer(() -> {
             GalleryEntry entry = PaintingServer.get().gallery().search(client.player.getUUID(), true, false, "photo_24").get(0);
@@ -337,20 +356,20 @@ public final class SelfTest {
             LOGGER.info("RESULT files left of the deleted image: {}", files1.filter(path -> hashes.stream().anyMatch(path.getFileName().toString()::startsWith)).toList());
         }
 
-        // 11. Mods that protect land have to be respected
+        // 12. Mods that protect land have to be respected
         PaintingEntity last = place(new BlockPos(0, GROUND + 25, 0));
         look(last.position().add(0, 0, 3), 180);
         for (boolean value : new boolean[]{true, false}) {
             claimed = value;
             int width = onServer(() -> {
-                receive(new Packets.EditPainting(last.getId(), Optional.empty(), style(2, 2, "", false, false)));
+                receive(new Packets.EditPainting(1, last.getId(), Optional.empty(), style(2, 2, "", false, false), false));
                 return last.state().style().width();
             });
             claimed = false;
             LOGGER.info("RESULT edit while {}: {}", value ? "protected" : "not protected", width == (value ? 1 : 2) ? "correct" : "WRONG");
         }
 
-        // 12. A cancelled upload must not leave anything behind
+        // 13. A cancelled upload must not leave anything behind
         Path folder = onServer(() -> new GameServer(client.getSingleplayerServer()).directory());
         long before = countFiles(folder);
         onClient(() -> {
@@ -377,10 +396,315 @@ public final class SelfTest {
         LOGGER.info("RESULT cancelled upload: {}", during == before + 1 && countFiles(folder) == before ? "correct" : "WRONG");
     }
 
+    private void testLook() throws Exception {
+        showStyles();
+        showMenus();
+        useChestBehind();
+        measureSearch();
+    }
+
+    /**
+     * Take pictures of all alignments, rotations, offsets, blocks and filters
+     */
+    private void showStyles() throws Exception {
+        Artwork photo = upload("photo_00.jpg").artwork();
+        Artwork transparent = upload("alpha.png").artwork();
+        String wood = PaintingStyle.FRAMES.get(0);
+
+        // 1. Each row is an alignment, each column a rotation. The last two columns are mirrored
+        List<PaintingEntity> paintings = new ArrayList<>();
+        for (PaintingStyle.Alignment alignment : PaintingStyle.Alignment.values()) {
+            for (int i = 0; i < 6; i++) {
+                PaintingStyle style = style(3, 3, wood, false, false).withAlignment(alignment).withRotation(i % 4)
+                        .withMirror(i < 4 ? PaintingStyle.Mirroring.NONE : i == 4 ? PaintingStyle.Mirroring.HORIZONTAL : PaintingStyle.Mirroring.VERTICAL);
+                paintings.add(show(new BlockPos(-10 + i * 4, GROUND + 14 - alignment.ordinal() * 4, 0), Direction.SOUTH, Direction.UP, photo, style));
+            }
+        }
+        photograph("style_alignments", new Vec3(0.5, GROUND + 8.5, 12), 180, 0, paintings);
+
+        // 2. The same on the floor and the ceiling, together with an offset
+        onServer(() -> {
+            fillCeiling("minecraft:stone_bricks");
+            return null;
+        });
+        for (int i = 0; i < 3; i++) {
+            PaintingStyle style = style(4, 2, wood, false, false).withAlignment(PaintingStyle.Alignment.CROP).withOffset(-8 + i * 8, i * 8)
+                    .withRotation(i).withMirror(i == 2 ? PaintingStyle.Mirroring.HORIZONTAL : PaintingStyle.Mirroring.NONE);
+            Direction top = i == 1 ? Direction.EAST : Direction.NORTH;
+            paintings.add(show(new BlockPos(-5 + i * 5, GROUND, 3), Direction.UP, top, photo, style));
+            paintings.add(show(new BlockPos(-5 + i * 5, GROUND + 5, 3), Direction.DOWN, top, photo, style));
+        }
+        photograph("style_lying", new Vec3(0.5, GROUND + 3, 9), 180, 0, paintings);
+        onServer(() -> {
+            fillCeiling("minecraft:air");
+            return null;
+        });
+
+        // 3. Blocks as frames and backgrounds, some of them are transparent, have a color of the biome, or are no full blocks
+        String[] blocks = {"minecraft:diamond_block", "minecraft:glass", "minecraft:red_stained_glass", "minecraft:oak_leaves", "minecraft:grass_block",
+                "minecraft:water", "minecraft:magma_block", "minecraft:chest", "minecraft:oak_stairs", "missing:block"};
+        String[] backgrounds = {PaintingStyle.TRANSPARENT, PaintingStyle.WHITE, PaintingStyle.BLACK, "minecraft:blue_stained_glass", "minecraft:bookshelf"};
+        for (int i = 0; i < 15; i++) {
+            PaintingStyle style = style(4, 3, blocks[i % blocks.length], false, false).withAlignment(PaintingStyle.Alignment.FILL)
+                    .withBackground(backgrounds[i % 5]);
+            paintings.add(show(new BlockPos(-10 + i % 5 * 5, GROUND + 12 - i / 5 * 4, 0), Direction.SOUTH, Direction.UP, transparent, style));
+        }
+        photograph("style_blocks", new Vec3(0.5, GROUND + 8.5, 10), 180, 0, List.of());
+        photograph("style_blocks_side", new Vec3(13, GROUND + 12.5, 2), 125, 10, paintings);
+
+        // 4. The pixel filter, up close. The setting of the client is used for the first one
+        Path file = output.resolve("pixels.png");
+        int[] pixels = new int[16 * 16];
+        for (int i = 0; i < pixels.length; i++) {
+            pixels[i] = (i + i / 16) % 2 == 0 ? 0xFFFFCC00 : 0xFF2040A0;
+        }
+        Files.write(file, ImageCodec.encodePng(new PixelBuffer(16, 16, pixels)));
+        Artwork small = upload(file.toString()).artwork();
+        for (PaintingStyle.Filter filter : PaintingStyle.Filter.values()) {
+            PaintingStyle style = style(2, 2, "", false, false).withFilter(filter);
+            paintings.add(show(new BlockPos(-3 + filter.ordinal() * 3, GROUND + 8, 0), Direction.SOUTH, Direction.UP, small, style));
+        }
+        photograph("style_filters", new Vec3(0.5, GROUND + 9, 4), 180, 0, paintings);
+
+        // 5. Stickers on glass from the front and from behind, only the right one is visible from both sides
+        command("fill -4 " + (GROUND + 6) + " -1 4 " + (GROUND + 12) + " -1 minecraft:glass");
+        paintings.add(show(new BlockPos(-2, GROUND + 8, 0), Direction.SOUTH, Direction.UP, photo, style(3, 2, "", false, true)));
+        paintings.add(show(new BlockPos(2, GROUND + 8, 0), Direction.SOUTH, Direction.UP, photo, style(3, 2, "", false, true).withTwoSided(true)));
+        photograph("style_sticker_front", new Vec3(0.5, GROUND + 9, 5), 180, 0, List.of());
+        photograph("style_sticker_behind", new Vec3(0.5, GROUND + 9, -6), 0, 0, paintings);
+        command("fill -4 " + (GROUND + 6) + " -1 4 " + (GROUND + 12) + " -1 minecraft:stone_bricks");
+    }
+
+    /**
+     * Click through the menus that change the look
+     */
+    private void showMenus() throws Exception {
+        Artwork photo = upload("photo_00.jpg").artwork();
+        PaintingEntity painting = show(new BlockPos(0, GROUND + 8, 0), Direction.SOUTH, Direction.UP, photo, style(4, 2, PaintingStyle.FRAMES.get(0), false, false));
+        PaintingEntity neighbor = show(new BlockPos(4, GROUND + 8, 0), Direction.SOUTH, Direction.UP, photo, style(2, 2, "", false, false));
+        look(new Vec3(-1, GROUND + 8.5, 5), 180);
+        onClient(() -> {
+            PaintingClient.openMenu(clientPainting(painting));
+            return null;
+        });
+        press("vividpaintings.gui.style");
+        screenshot("gui_style_start");
+
+        // 1. Go through the options as a player would do it. Turning a mirrored image clockwise counts backwards
+        press("vividpaintings.gui.alignment.fit");
+        press("vividpaintings.gui.alignment.stretch");
+        press("vividpaintings.gui.mirror.none");
+        press("vividpaintings.gui.rotation");
+        for (int i = 0; i < 3; i++) {
+            press("\u2190");
+        }
+        pause(1000);
+        PaintingStyle style = painting.state().style();
+        LOGGER.info("RESULT buttons of the style menu: {}", style.alignment() == PaintingStyle.Alignment.FILL && style.rotation() == 3
+                && style.mirror() == PaintingStyle.Mirroring.HORIZONTAL && style.offsetX() == -3 ? "correct" : "WRONG " + style);
+        screenshot("gui_style_changed");
+
+        // 2. The neighbor is one block away from the normal position, so the arrow has to stop there
+        for (int i = 0; i < 25; i++) {
+            press("\u2192");
+            pause(100);
+        }
+        pause(1000);
+        boolean free = onServer(() -> !painting.getBoundingBox().deflate(0.001).intersects(neighbor.getBoundingBox()));
+        boolean same = onClient(() -> clientPainting(painting).state().equals(painting.state()));
+        LOGGER.info("RESULT moving against a neighbor: {}, offset {}", free && same && painting.state().style().offsetX() == PaintingStyle.STEPS ? "correct" : "WRONG", painting.state().style().offsetX());
+        screenshot("gui_style_neighbor");
+
+        // 3. Choose blocks
+        press("vividpaintings.gui.frame");
+        screenshot("gui_frame");
+        typeText("red_st");
+        pause(1000);
+        screenshot("gui_frame_search");
+        press("block.minecraft.red_stained_glass");
+        press("vividpaintings.gui.back");
+        press("vividpaintings.gui.background");
+        press("vividpaintings.gui.black");
+        pause(1000);
+        screenshot("gui_background");
+        press("vividpaintings.gui.back");
+        style = painting.state().style();
+        LOGGER.info("RESULT chosen blocks: {}", style.frame().equals("minecraft:red_stained_glass") && style.background().equals(PaintingStyle.BLACK)
+                ? "correct" : "WRONG " + style);
+
+        // 4. Blocks in front of it
+        command("setblock 0 " + (GROUND + 8) + " 0 minecraft:glass");
+        pause(1000);
+        screenshot("gui_covered");
+        command("setblock 0 " + (GROUND + 8) + " 0 minecraft:stone");
+        pause(1000);
+        screenshot("gui_hidden");
+        command("setblock 0 " + (GROUND + 8) + " 0 minecraft:air");
+        closeScreen();
+        onServer(() -> {
+            painting.discard();
+            neighbor.discard();
+            return null;
+        });
+    }
+
+    /**
+     * A painting that hides a chest must open it while sneaking, and its menu otherwise
+     */
+    private void useChestBehind() throws Exception {
+        int y = GROUND + 1;
+        command("setblock 0 " + y + " -1 minecraft:chest[facing=south]");
+        // It hangs at the block on the left and covers the chest
+        PaintingEntity painting = show(new BlockPos(-1, y, 0), Direction.SOUTH, Direction.UP, Artwork.BLANK, style(3, 1, "", false, false));
+        command("setblock 0 " + (y + 1) + " -1 minecraft:air");
+        for (boolean sneaking : new boolean[]{true, false}) {
+            look(new Vec3(0.5, GROUND + 1.62, 2), 180);
+            onClient(() -> {
+                client.player.getAbilities().flying = false;
+                client.options.keyShift.setDown(sneaking);
+                return null;
+            });
+            pause(500);
+            boolean hit = onClient(() -> client.hitResult instanceof EntityHitResult result && result.getEntity() == clientPainting(painting));
+            onClient(() -> {
+                KeyMapping.click(client.options.keyUse.getDefaultKey());
+                return null;
+            });
+            pause(700);
+            String screen = onClient(() -> client.screen == null ? "nothing" : client.screen instanceof ContainerScreen ? "chest" : "menu");
+            LOGGER.info("RESULT right click while {}: {}", sneaking ? "sneaking" : "standing",
+                    hit && screen.equals(sneaking ? "chest" : "menu") ? "correct" : "WRONG, " + screen + ", painting hit: " + hit);
+            onClient(() -> {
+                client.options.keyShift.setDown(false);
+                if (client.screen instanceof ContainerScreen) {
+                    client.player.closeContainer();
+                }
+                client.setScreen(null);
+                return null;
+            });
+        }
+        onServer(() -> {
+            painting.discard();
+            return null;
+        });
+        command("fill 0 " + y + " -1 0 " + (y + 1) + " -1 minecraft:stone_bricks");
+    }
+
+    /**
+     * Measure how much slower the search for entities gets because of big paintings
+     */
+    private void measureSearch() throws Exception {
+        // 1. Many mobs in front of the wall, which has to be loaded completely
+        look(new Vec3(0, GROUND + 11, 20), 180);
+        List<Entity> mobs = new ArrayList<>();
+        onServer(() -> {
+            ServerLevel level = client.getSingleplayerServer().overworld();
+            for (int i = 0; i < 400; i++) {
+                Entity mob = EntityType.COW.create(level);
+                mob.moveTo(-10 + i % 20, GROUND, 4 + i / 20, 0, 0);
+                level.addFreshEntity(mob);
+                mobs.add(mob);
+            }
+            return null;
+        });
+        List<PaintingEntity> paintings = new ArrayList<>();
+        // The first round is only there to warm up, as Java gets faster after a while and the mobs still have to settle
+        measureSearch(mobs, paintings, "warm-up");
+        for (int count : new int[]{0, 1, 10, 50}) {
+            // 2. Add paintings until there are enough. Their images are not important
+            while (paintings.size() < count) {
+                int i = paintings.size();
+                paintings.add(show(new BlockPos(-35 + i % 10 * 7, GROUND + 3 + i / 10 * 6, 0), Direction.SOUTH, Direction.UP, Artwork.BLANK, style(6, 5, "", false, false)));
+            }
+            measureSearch(mobs, paintings, "normal");
+        }
+        // 3. Once again without paintings, to see how much the results vary
+        onServer(() -> {
+            paintings.forEach(PaintingEntity::discard);
+            paintings.clear();
+            return null;
+        });
+        measureSearch(mobs, paintings, "again");
+        onServer(() -> {
+            mobs.forEach(Entity::discard);
+            return null;
+        });
+    }
+
+    /**
+     * A helper function to search around each mob like the game does it when they push each other
+     */
+    private void measureSearch(List<Entity> mobs, List<PaintingEntity> paintings, String name) throws Exception {
+        // The server calculates its average from the last 100 ticks
+        pause(6000);
+        double tick = onServer(() -> client.getSingleplayerServer().getAverageTickTimeNanos() / 1e6);
+        long time = onServer(() -> {
+            ServerLevel level = client.getSingleplayerServer().overworld();
+            List<Long> rounds = new ArrayList<>();
+            for (int round = 0; round < 1000; round++) {
+                long start = System.nanoTime();
+                for (Entity mob : mobs) {
+                    level.getEntities(mob, mob.getBoundingBox());
+                }
+                rounds.add(System.nanoTime() - start);
+            }
+            rounds.sort(null);
+            return rounds.get(rounds.size() / 2) / mobs.size();
+        });
+        LOGGER.info("RESULT {} mobs and {} big paintings ({}): {} ns per search, {} ms per tick", mobs.size(), paintings.size(), name, time, "%.2f".formatted(tick));
+    }
+
+    /**
+     * Helper to add a painting to the world that already shows something
+     */
+    private PaintingEntity show(BlockPos pos, Direction facing, Direction top, Artwork artwork, PaintingStyle style) throws Exception {
+        return onServer(() -> {
+            ServerLevel level = client.getSingleplayerServer().overworld();
+            PaintingEntity painting = new PaintingEntity(level, pos, facing, top);
+            painting.setState(painting.state().withArtwork(artwork).withStyle(style));
+            if (!painting.survives() || !level.addFreshEntity(painting)) throw new IllegalStateException("Can not place a painting at " + pos);
+            return painting;
+        });
+    }
+
+    /**
+     * Helper to take a picture, and to remove the given paintings afterwards
+     */
+    private void photograph(String name, Vec3 eye, float yaw, float pitch, List<PaintingEntity> paintings) throws Exception {
+        look(eye, yaw);
+        onClient(() -> {
+            client.player.setXRot(pitch);
+            return null;
+        });
+        settle();
+        screenshot(name);
+        onServer(() -> {
+            paintings.forEach(PaintingEntity::discard);
+            return null;
+        });
+        if (!paintings.isEmpty()) {
+            paintings.clear();
+        }
+    }
+
+    private void command(String command) throws Exception {
+        onServer(() -> {
+            MinecraftServer server = client.getSingleplayerServer();
+            server.getCommands().performPrefixedCommand(server.createCommandSourceStack(), command);
+            return null;
+        });
+    }
+
     /**
      * Create a flat world with a wall for the paintings
      */
     private void createWorld() throws Exception {
+        // Paintings of the last test would be in the way
+        if (client.getLevelSource().levelExists(WORLD)) {
+            try (LevelStorageSource.LevelStorageAccess access = client.getLevelSource().createAccess(WORLD)) {
+                access.deleteLevel();
+            }
+        }
         onClient(() -> {
             LevelSettings settings = new LevelSettings(WORLD, GameType.CREATIVE, false, Difficulty.PEACEFUL, true, new GameRules(), WorldDataConfiguration.DEFAULT);
             client.createWorldOpenFlows().createFreshLevel(WORLD, settings, new WorldOptions(1, false, false),
@@ -539,10 +863,15 @@ public final class SelfTest {
         return findButton(key) != null;
     }
 
-    private Button findButton(String key) {
+    /**
+     * Search for a button
+     * @param key A translation key, or the text itself
+     * @return    the button if found, null if not
+     */
+    private AbstractButton findButton(String key) {
         if (client.screen == null) return null;
         String text = Component.translatable(key).getString();
-        return client.screen.children().stream().filter(Button.class::isInstance).map(Button.class::cast)
+        return client.screen.children().stream().filter(AbstractButton.class::isInstance).map(AbstractButton.class::cast)
                 .filter(button -> button.active && button.getMessage().getString().equals(text)).findFirst().orElse(null);
     }
 
@@ -550,6 +879,20 @@ public final class SelfTest {
         waitUntil("button " + key, () -> hasButton(key));
         onClient(() -> {
             findButton(key).onPress();
+            return null;
+        });
+    }
+
+    /**
+     * Type something into the only text box of the screen
+     */
+    private void typeText(String text) throws Exception {
+        onClient(() -> {
+            for (var child : client.screen.children()) {
+                if (child instanceof EditBox box) {
+                    box.setValue(text);
+                }
+            }
             return null;
         });
     }

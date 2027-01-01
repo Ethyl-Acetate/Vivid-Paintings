@@ -1,6 +1,7 @@
 // `ServerGameTest.java`: Uploads an image and hangs it up on a server without any client classes
 package com.vividpaintings.selftest;
 
+import com.vividpaintings.entity.BigPaintings;
 import com.vividpaintings.entity.PaintingEntity;
 import com.vividpaintings.image.Hash;
 import com.vividpaintings.image.ImageCodec;
@@ -20,13 +21,20 @@ import net.minecraft.gametest.framework.GameTestGenerator;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.gametest.framework.TestFunction;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.entity.EntityTypeTest;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
@@ -47,7 +55,10 @@ public final class ServerGameTest {
      */
     @GameTestGenerator
     public static Collection<TestFunction> tests() {
-        return List.of(new TestFunction("vividpaintings", "vividpaintings.server", "vividpaintings_selftest:empty", TIMEOUT, 0, true, ServerGameTest::play));
+        // Each test is in its own batch, so they never run at the same time
+        return List.of(
+                new TestFunction("vividpaintings", "vividpaintings.server", "vividpaintings_selftest:empty", TIMEOUT, 0, true, ServerGameTest::play),
+                new TestFunction("vividpaintings_big", "vividpaintings.big", "vividpaintings_selftest:empty", TIMEOUT, 0, true, ServerGameTest::big));
     }
 
     private static void play(GameTestHelper helper) {
@@ -74,7 +85,7 @@ public final class ServerGameTest {
         }).thenExecute(() -> {
             // 3. Show it on the painting
             PaintingStyle style = PaintingStyle.DEFAULT.withSize(2, 2);
-            send(player, new Packets.EditPainting(painting.get().getId(), Optional.of(find(player).id()), style));
+            send(player, new Packets.EditPainting(1, painting.get().getId(), Optional.of(find(player).id()), style, false));
             helper.assertTrue(painting.get().state().artwork().equals(artwork), "The painting does not show the image");
             helper.assertTrue(painting.get().state().style().equals(style), "The painting has the wrong size");
 
@@ -93,6 +104,92 @@ public final class ServerGameTest {
             helper.assertTrue(find(player) == null, "The image is still in the gallery");
             helper.assertTrue(!exists(folder, artwork.hash()), "The file of the image is still there");
         }).thenExecute(() -> server.playerLeft(player.getUUID())).thenSucceed();
+    }
+
+    /**
+     * Check that big paintings are found everywhere, also in sections of the world that are far away from their center
+     */
+    private static void big(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ServerPlayer player = helper.makeMockServerPlayerInLevel();
+        // High enough that nothing else is there, and that it crosses sections in both directions
+        BlockPos center = helper.absolutePos(new BlockPos(2, 40, 2));
+        PaintingEntity big = hangUp(helper, center);
+        player.moveTo(center.getX(), center.getY(), center.getZ() + 3);
+        AABB small = big.getBoundingBox();
+        helper.assertTrue(BigPaintings.of(level).isEmpty(), "A small painting is treated like a big one");
+
+        // 1. Make it as big as possible
+        PaintingStyle style = PaintingStyle.DEFAULT.withSize(PaintingStyle.MAX_SIZE, PaintingStyle.MAX_SIZE);
+        send(player, new Packets.EditPainting(1, big.getId(), Optional.empty(), style, false));
+        AABB box = big.getBoundingBox();
+        helper.assertTrue(box.getXsize() == PaintingStyle.MAX_SIZE && box.getYsize() == PaintingStyle.MAX_SIZE, "The painting has the wrong size");
+
+        // 2. Search for it at every block, it has to be found exactly once
+        for (double x = box.minX + 0.5; x < box.maxX; x++) {
+            for (double y = box.minY + 0.5; y < box.maxY; y++) {
+                AABB area = AABB.ofSize(new Vec3(x, y, box.minZ), 0.1, 0.1, 0.1);
+                String position = " at " + (x - box.minX) + ", " + (y - box.minY);
+                helper.assertTrue(level.getEntities((Entity) null, area).equals(List.of(big)), "Not found exactly once" + position);
+                helper.assertTrue(level.getEntitiesOfClass(PaintingEntity.class, area).equals(List.of(big)), "Not found by its class" + position);
+                helper.assertTrue(level.getEntitiesOfClass(Entity.class, area).equals(List.of(big)), "Not found by another class" + position);
+            }
+        }
+
+        // 3. Everything that the caller does not want must still be left out
+        AABB corner = AABB.ofSize(new Vec3(box.minX + 0.5, box.minY + 0.5, box.minZ), 0.1, 0.1, 0.1);
+        helper.assertTrue(level.getEntities(big, corner).isEmpty(), "Found although it is excluded");
+        helper.assertTrue(level.getEntities((Entity) null, corner, entity -> false).isEmpty(), "Found although the filter forbids it");
+        helper.assertTrue(level.getEntitiesOfClass(Player.class, corner).isEmpty(), "Found although the type is wrong");
+        helper.assertTrue(level.getEntities((Entity) null, corner.move(-1, 0, 0)).isEmpty(), "Found outside of the painting");
+
+        // 4. Nothing else can be hung up on it, but directly next to it
+        int edge = (int) Math.floor(box.minX);
+        BlockPos covered = new BlockPos(edge, (int) Math.floor(box.minY), center.getZ());
+        helper.assertTrue(!create(helper, covered).survives(), "A painting can cover a big one");
+        PaintingEntity neighbor = hangUp(helper, covered.west());
+
+        // Both of them are in this area, but the caller can ask for only one
+        for (int max = 1; max <= 2; max++) {
+            List<Entity> limited = new ArrayList<>();
+            level.getEntities(EntityTypeTest.forClass(Entity.class), corner.inflate(1, 0, 0), entity -> true, limited, max);
+            helper.assertTrue(limited.size() == max, "Wrong number of results");
+        }
+
+        // 5. The neighbor has to grow away from the big one. There are enough blocks allowed by default to do that
+        player.moveTo(edge, covered.getY(), center.getZ() + 3);
+        send(player, new Packets.EditPainting(2, neighbor.getId(), Optional.empty(), PaintingStyle.DEFAULT.withSize(3, 1), false));
+        helper.assertTrue(neighbor.state().style().width() == 3, "The neighbor did not become bigger");
+        helper.assertTrue(neighbor.getBoundingBox().maxX == edge, "The neighbor is not directly next to the big painting");
+        // Too big to go anywhere
+        send(player, new Packets.EditPainting(3, neighbor.getId(), Optional.empty(), PaintingStyle.DEFAULT.withSize(12, 1), false));
+        helper.assertTrue(neighbor.state().style().width() == 3, "The neighbor covers the big painting");
+
+        // 6. The list has to follow every change
+        player.moveTo(center.getX(), center.getY(), center.getZ() + 3);
+        send(player, new Packets.EditPainting(4, big.getId(), Optional.empty(), PaintingStyle.DEFAULT, false));
+        helper.assertTrue(big.getBoundingBox().equals(small) && BigPaintings.of(level).isEmpty(), "The painting is still treated like a big one");
+        send(player, new Packets.EditPainting(5, big.getId(), Optional.empty(), style, false));
+        helper.assertTrue(!BigPaintings.of(level).isEmpty(), "The painting is not treated like a big one again");
+        big.discard();
+        neighbor.discard();
+        helper.assertTrue(BigPaintings.of(level).isEmpty(), "The painting is still in the list after removing it");
+        PaintingServer.get().playerLeft(player.getUUID());
+        helper.succeed();
+    }
+
+    /**
+     * Helper to create a painting and the block behind it, without adding it to the world
+     */
+    private static PaintingEntity create(GameTestHelper helper, BlockPos pos) {
+        helper.getLevel().setBlockAndUpdate(pos.north(), Blocks.STONE.defaultBlockState());
+        return new PaintingEntity(helper.getLevel(), pos, Direction.SOUTH, Direction.UP);
+    }
+
+    private static PaintingEntity hangUp(GameTestHelper helper, BlockPos pos) {
+        PaintingEntity painting = create(helper, pos);
+        helper.assertTrue(painting.survives() && helper.getLevel().addFreshEntity(painting), "The painting can not be placed at " + pos);
+        return painting;
     }
 
     /**

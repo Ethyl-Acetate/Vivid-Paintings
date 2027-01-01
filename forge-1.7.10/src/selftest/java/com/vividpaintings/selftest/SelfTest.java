@@ -129,6 +129,10 @@ public final class SelfTest implements Runnable {
         LOGGER.info("RESULT image uploaded");
         pause(1500);
         screenshot("gui_style");
+        press("vividpaintings.gui.frame");
+        pause(500);
+        screenshot("gui_frame");
+        press("vividpaintings.gui.back");
 
         // 3. Look at the painting in different ways
         edit(PaintingStyle.DEFAULT.withSize(7, 4).withFrame(PaintingStyle.FRAMES.get(0)));
@@ -138,6 +142,21 @@ public final class SelfTest implements Runnable {
         look(4.5, 9.5, 2, 130);
         settle();
         screenshot("painting_side");
+        // Each of them uses something else that was added later, the last one has a transparent frame
+        PaintingStyle[] styles = {
+                PaintingStyle.DEFAULT.withSize(4, 4).withAlignment(PaintingStyle.Alignment.FILL).withRotation(1).withBackground(PaintingStyle.WHITE)
+                        .withFrame("minecraft:leaves").withOffset(8, 4),
+                PaintingStyle.DEFAULT.withSize(4, 4).withAlignment(PaintingStyle.Alignment.CROP).withMirror(PaintingStyle.Mirroring.HORIZONTAL)
+                        .withFilter(PaintingStyle.Filter.SHARP),
+                PaintingStyle.DEFAULT.withSize(4, 4).withAlignment(PaintingStyle.Alignment.FILL).withBackground("minecraft:bookshelf")
+                        .withFrame("minecraft:red_stained_glass")
+        };
+        for (int i = 0; i < styles.length; i++) {
+            edit(styles[i]);
+            look(0.5, 8.5, 5, 180);
+            settle();
+            screenshot("look_" + i);
+        }
         edit(PaintingStyle.DEFAULT.withSize(16, 9).withGlow(PaintingStyle.Glow.IMAGE));
         look(1, 9, 1.2, 180);
         settle();
@@ -179,7 +198,7 @@ public final class SelfTest implements Runnable {
     private void edit(PaintingStyle style) throws Exception {
         onServer(() -> {
             PaintingServer.get().receive(new GameUser(player()),
-                    Protocol.encode(new Packets.EditPainting(serverPainting().getEntityId(), Optional.empty(), style)));
+                    Protocol.encode(new Packets.EditPainting(1, serverPainting().getEntityId(), Optional.empty(), style, false)));
             return null;
         });
         pause(500);

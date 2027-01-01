@@ -13,6 +13,9 @@ import java.nio.file.Path;
 public final class Config {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
+    // More would take too long, as all positions around the painting are checked
+    private static final int MAX_AVOID_BLOCKS = 8;
+
     private static Config instance = new Config();
 
     public Server server = new Server();
@@ -32,6 +35,7 @@ public final class Config {
         public int moderatorPermissionLevel = 2;
         public double megabytesPerSecondPerPlayer = 4;
         public double megabytesPerSecondTotal = 20;
+        public int maxAvoidBlocks = 2; // How far a painting is moved to find enough space for a new size
 
         /**
          * Get the limits for a single image
@@ -100,6 +104,7 @@ public final class Config {
         server.maxImagesPerPlayer = Math.max(server.maxImagesPerPlayer, 0);
         server.megabytesPerSecondPerPlayer = Math.max(server.megabytesPerSecondPerPlayer, 0.05);
         server.megabytesPerSecondTotal = Math.max(server.megabytesPerSecondTotal, 0.05);
+        server.maxAvoidBlocks = Math.clamp(server.maxAvoidBlocks, 0, MAX_AVOID_BLOCKS);
         client.videoMemoryMegabytes = Math.clamp(client.videoMemoryMegabytes, 64, 8192);
         client.diskCacheMegabytes = Math.max(client.diskCacheMegabytes, 64);
         client.tileUploadsPerFrame = Math.clamp(client.tileUploadsPerFrame, 1, 64);

@@ -29,6 +29,7 @@ public class MenuScreen extends Screen implements MenuHost {
 
     private final Menu menu;
     private final List<EditBox> textBoxes = new ArrayList<>();
+    private boolean rebuildLater;
 
     public MenuScreen(Menu menu) {
         super(GameCanvas.translate(menu.title()));
@@ -85,6 +86,24 @@ public class MenuScreen extends Screen implements MenuHost {
         if (super.mouseClicked(mouseX, mouseY, button)) return true;
         // Only the left and the right mouse button
         return button <= 1 && menu.click(mouseX, mouseY, button == 0);
+    }
+
+    @Override
+    public boolean mouseReleased(double mouseX, double mouseY, int button) {
+        boolean result = super.mouseReleased(mouseX, mouseY, button);
+        if (rebuildLater && !isDragging()) {
+            rebuild();
+        }
+        return result;
+    }
+
+    @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        if (super.mouseScrolled(mouseX, mouseY, scrollX, scrollY)) return true;
+        if (scrollY != 0) {
+            menu.scroll(scrollY < 0 ? 1 : -1);
+        }
+        return true;
     }
 
     @Override
@@ -178,6 +197,10 @@ public class MenuScreen extends Screen implements MenuHost {
 
     @Override
     public void rebuild() {
+        // The player would lose the slider they are moving
+        rebuildLater = isDragging();
+        if (rebuildLater) return;
+
         // Remember where the player is typing
         EditBox previous = getFocused() instanceof EditBox box ? box : null;
         int index = textBoxes.indexOf(previous);

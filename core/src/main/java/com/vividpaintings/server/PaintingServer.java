@@ -7,8 +7,10 @@ import com.vividpaintings.data.Names;
 import com.vividpaintings.network.Packet;
 import com.vividpaintings.network.Packets;
 import com.vividpaintings.network.Protocol;
+import com.vividpaintings.painting.Artwork;
 import com.vividpaintings.painting.GalleryEntry;
 import com.vividpaintings.painting.PaintingState;
+import com.vividpaintings.painting.PaintingStyle;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -279,6 +281,7 @@ public final class PaintingServer {
 
     /**
      * A helper function to change the image or the look of a painting on the wall
+     * <br>The player always gets an answer with the result, as it can be different from what they wanted
      */
     private void editPainting(User user, Packets.EditPainting edit) {
         // 1. Check whether the player may do this
@@ -292,20 +295,36 @@ public final class PaintingServer {
         }
         if (!painting.isAllowedByOtherMods()) {
             user.showError("protected");
+            answer(user, edit, painting);
             return;
         }
 
-        // 2. Try the new look, go back if there is not enough space
+        // 2. Find a place for the new look, without any search if the player chose the exact position
         PaintingState previous = painting.state();
-        painting.setState(previous.withStyle(edit.style()));
-        if (!painting.hasSpace()) {
-            painting.setState(previous);
+        Artwork artwork = entry != null ? entry.artwork() : previous.artwork();
+        int maxSteps = Config.server().maxAvoidBlocks * PaintingStyle.STEPS;
+        PaintingState placed = SpaceFinder.find(painting, previous.withData(previous.data().withArtwork(artwork).withStyle(edit.style())),
+                edit.exact() ? 0 : maxSteps);
+        if (placed == null) {
             user.showError("no_space");
+            // At least show the new image in the old size, this can also fail as it can have another shape
+            if (entry != null) {
+                placed = SpaceFinder.find(painting, previous.withArtwork(artwork), maxSteps);
+            }
         }
 
-        // 3. Show the image, also in the old size
-        if (entry != null) {
-            painting.setState(painting.state().withArtwork(entry.artwork()));
+        // 3. Change the painting
+        if (placed != null) {
+            painting.setState(placed);
         }
+        answer(user, edit, painting);
+    }
+
+    /**
+     * Helper to tell a player how a painting really looks after their change
+     */
+    private static void answer(User user, Packets.EditPainting edit, WorldPainting painting) {
+        PaintingState state = painting.state();
+        user.send(Protocol.encode(new Packets.PaintingEdited(edit.id(), state.artwork(), state.style())));
     }
 }

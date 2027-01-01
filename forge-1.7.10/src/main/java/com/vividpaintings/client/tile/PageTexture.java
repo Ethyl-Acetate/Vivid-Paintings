@@ -9,18 +9,19 @@ import java.nio.IntBuffer;
 
 public final class PageTexture implements AtlasTexture {
     private final int id = GL11.glGenTextures();
+    private boolean smooth; // The current filter
 
     /**
      * Constructor
      * <br>Creates an empty texture, see `ClientPlatform.createTexture`
      */
-    public PageTexture(int size, boolean smooth) {
+    public PageTexture(int size) {
         bind();
         // Without these limits the texture would count as incomplete, as smaller levels are missing
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL12.GL_TEXTURE_BASE_LEVEL, 0);
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL12.GL_TEXTURE_MAX_LEVEL, 1);
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR_MIPMAP_LINEAR);
-        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, smooth ? GL11.GL_LINEAR : GL11.GL_NEAREST);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_NEAREST);
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
         for (int level = 0; level <= 1; level++) {
@@ -29,8 +30,20 @@ public final class PageTexture implements AtlasTexture {
         }
     }
 
-    public void bind() {
+    private void bind() {
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, id);
+    }
+
+    /**
+     * Use the texture for everything that is drawn next
+     * @param newSmooth Whether pixels are blended when they are bigger than the ones of the screen
+     */
+    public void bind(boolean newSmooth) {
+        bind();
+        if (smooth != newSmooth) {
+            smooth = newSmooth;
+            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, smooth ? GL11.GL_LINEAR : GL11.GL_NEAREST);
+        }
     }
 
     @Override

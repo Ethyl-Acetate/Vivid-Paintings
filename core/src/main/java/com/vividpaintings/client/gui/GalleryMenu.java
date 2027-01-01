@@ -59,8 +59,7 @@ public class GalleryMenu extends Menu {
         host.button(width / 2 + 40, y - 24, 20, Text.literal(">"), () -> turn(1)).setEnabled(loaded && content.page() < content.pages() - 1);
         host.button(width / 2 - 154, y, 100, Text.of("upload"), () -> open(new UploadMenu(painting, content.limits())))
                 .setEnabled(loaded && content.canUpload());
-        host.button(width / 2 - 50, y, 100, Text.of("style"),
-                () -> open(new StyleMenu(painting, painting.state().artwork(), painting.state().style())));
+        host.button(width / 2 - 50, y, 100, Text.of("style"), () -> open(new StyleMenu(new StyleEditor(painting))));
         host.button(width / 2 + 54, y, 100, Text.of("done"), this::close);
 
         if (!loaded) {

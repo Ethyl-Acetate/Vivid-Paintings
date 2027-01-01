@@ -28,12 +28,16 @@ class TileSelectorTest {
         Random random = new Random(1);
         int hits = 0;
 
-        for (int i = 0; i < 2000; i++) {
+        for (int i = 0; i < 3000; i++) {
             // 1. Create an image and a camera that looks roughly at it
             int width = 1 + random.nextInt(8192);
             int height = 1 + random.nextInt(8192);
             double blocksWide = 1 + random.nextInt(16);
-            double blocksHigh = blocksWide * height / width;
+            // Some images are stretched, and some are cut off at all sides
+            double blocksHigh = blocksWide * height / width * (random.nextBoolean() ? 1 : random.nextDouble(0.4, 2.5));
+            boolean cropped = random.nextBoolean();
+            TileSelector.Area area = new TileSelector.Area(width, height, blocksWide, blocksHigh, cropped ? width * 0.2 : 0, cropped ? height * 0.3 : 0,
+                    cropped ? width * 0.7 : width, cropped ? height * 0.9 : height);
             double x = random.nextDouble(-3, blocksWide + 3);
             double y = random.nextDouble(-3, blocksHigh + 3);
             double z = Math.exp(random.nextDouble(Math.log(0.1), Math.log(40)));
@@ -44,7 +48,7 @@ class TileSelectorTest {
             // 2. Select the tiles
             Set<Long> tiles = new HashSet<>();
             TileSelector.View view = view(x, y, z, new Vector3d(right), new Vector3d(down), new Vector3d(forward));
-            boolean sharp = TileSelector.select(width, height, blocksWide, 0, view, (level, tx, ty) -> assertTrue(tiles.add(Tile.key(level, tx, ty))));
+            boolean sharp = TileSelector.select(area, 0, view, (level, tx, ty) -> assertTrue(tiles.add(Tile.key(level, tx, ty))));
             assertTrue(sharp);
 
             // 3. Check random pixels
@@ -56,11 +60,12 @@ class TileSelectorTest {
                 if (dz >= 0) continue;
 
                 double depth = z / -dz;
-                double texelsPerBlock = width / blocksWide;
-                double px = (x + (forward[0] + right[0] * sx + down[0] * sy) * depth) * texelsPerBlock;
-                double py = (y + (forward[1] + right[1] * sx + down[1] * sy) * depth) * texelsPerBlock;
+                double px = (x + (forward[0] + right[0] * sx + down[0] * sy) * depth) * width / blocksWide;
+                double py = (y + (forward[1] + right[1] * sx + down[1] * sy) * depth) * height / blocksHigh;
                 // This ray misses the image
-                if (px < 0 || py < 0 || px >= width || py >= height) continue;
+                if (px < area.x0() || py < area.y0() || px >= area.x1() || py >= area.y1()) continue;
+
+                double texelsPerBlock = Math.min(width / blocksWide, height / blocksHigh);
 
                 int found = 0;
                 for (int level = 0; level <= Pyramid.topLevel(width, height); level++) {
@@ -87,9 +92,21 @@ class TileSelectorTest {
         for (double z = 0.2; z < 60; z *= 1.1) {
             int[] count = new int[1];
             TileSelector.View view = view(8, 8, z, new Vector3d(1, 0, 0), new Vector3d(0, 1, 0), new Vector3d(0, 0, -1));
-            TileSelector.select(8192, 8192, 16, 0, view, (level, tx, ty) -> count[0]++);
+            TileSelector.select(TileSelector.Area.whole(8192, 8192, 16, 16), 0, view, (level, tx, ty) -> count[0]++);
             assertTrue(count[0] <= 200, count[0] + " tiles at " + z);
         }
+    }
+
+    /**
+     * Parts that are cut off must not be loaded
+     */
+    @Test
+    void hiddenPartsAreLeftOut() {
+        TileSelector.View view = view(8, 8, 1, new Vector3d(1, 0, 0), new Vector3d(0, 1, 0), new Vector3d(0, 0, -1));
+        TileSelector.Area area = new TileSelector.Area(8192, 8192, 16, 16, 4096, 4096, 4352, 4352);
+        Set<Long> tiles = new HashSet<>();
+        TileSelector.select(area, 0, view, (level, tx, ty) -> tiles.add(Tile.key(level, tx, ty)));
+        assertEquals(Set.of(Tile.key(0, 16, 16)), tiles);
     }
 
     private static TileSelector.View view(double x, double y, double z, Vector3d right, Vector3d down, Vector3d forward) {

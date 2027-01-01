@@ -7,6 +7,7 @@ import net.minecraft.client.gui.GuiButton;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.gui.GuiTextField;
 import org.lwjgl.input.Keyboard;
+import org.lwjgl.input.Mouse;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -25,6 +26,9 @@ public class MenuScreen extends GuiScreen implements MenuHost {
     private static final int PANEL_COLOR = 0xC0101010;
 
     private static final int PLACEHOLDER_COLOR = 0xFF808080;
+
+    // Longer hints are split into several lines
+    private static final int HINT_WIDTH = 200;
 
     // The number of the key that closes a menu
     private static final int ESCAPE = 1;
@@ -92,7 +96,13 @@ public class MenuScreen extends GuiScreen implements MenuHost {
         // 3. The hint of the widget below the mouse, has to be last so nothing covers it
         hints.forEach((button, hint) -> {
             if (isInside(button, mouseX, mouseY)) {
-                drawHint(List.of(hint), mouseX, mouseY);
+                List<String> lines = new ArrayList<>();
+                for (String line : hint.split("\n")) {
+                    for (Object part : fontRendererObj.listFormattedStringToWidth(line, HINT_WIDTH)) {
+                        lines.add((String) part);
+                    }
+                }
+                drawHint(lines, mouseX, mouseY);
             }
         });
     }
@@ -123,12 +133,32 @@ public class MenuScreen extends GuiScreen implements MenuHost {
             super.mouseClicked(mouseX, mouseY, mouseButton);
             clicking = false;
             if (rebuildLater) {
-                rebuildLater = false;
                 rebuild();
             }
         } else if (mouseButton <= 1) {
             // 3. No, then it is up to the menu
             menu.click(mouseX, mouseY, mouseButton == 0);
+        }
+    }
+
+    /**
+     * Called when the mouse moves, and also when one of its buttons is released
+     * @param button The button, -1 if the mouse only moved
+     */
+    @Override
+    protected void mouseMovedOrUp(int mouseX, int mouseY, int button) {
+        super.mouseMovedOrUp(mouseX, mouseY, button);
+        if (rebuildLater && button >= 0) {
+            rebuild();
+        }
+    }
+
+    @Override
+    public void handleMouseInput() {
+        super.handleMouseInput();
+        int wheel = Mouse.getEventDWheel();
+        if (wheel != 0) {
+            menu.scroll(wheel < 0 ? 1 : -1);
         }
     }
 
@@ -320,10 +350,9 @@ public class MenuScreen extends GuiScreen implements MenuHost {
 
     @Override
     public void rebuild() {
-        if (clicking) {
-            rebuildLater = true;
-            return;
-        }
+        // The player would also lose the slider they are moving
+        rebuildLater = clicking || buttonList.stream().anyMatch(button -> button instanceof StepSlider slider && slider.dragging);
+        if (rebuildLater) return;
 
         // Remember where the player is typing
         int focused = -1;

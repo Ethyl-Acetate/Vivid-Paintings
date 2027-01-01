@@ -24,10 +24,15 @@ public record PaintingState(PaintingData data, Side facing, Side lying) {
             .add("Top", Type.choice(Side.class), DEFAULT.lying, PaintingState::lying)
             .build(v -> new PaintingState(v.next(), v.next(), v.next()));
 
+    /**
+     * Constructor
+     * <br>Repairs values that do not fit together, so every painting has a valid place
+     */
     public PaintingState {
         if (lying.isVertical()) {
             lying = Side.NORTH;
         }
+        data = data.withStyle(PaintingShape.limitOffset(data.artwork(), data.style()));
     }
 
     /**

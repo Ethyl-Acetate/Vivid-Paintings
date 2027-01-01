@@ -2,6 +2,7 @@
 // the image is put together from tiles that match the current view
 package com.vividpaintings.client.render;
 
+import com.vividpaintings.Config;
 import com.vividpaintings.client.tile.AtlasTexture;
 import com.vividpaintings.client.tile.ClientImage;
 import com.vividpaintings.client.tile.ClientImages;
@@ -14,6 +15,7 @@ import com.vividpaintings.painting.PaintingShape;
 import com.vividpaintings.painting.PaintingState;
 import com.vividpaintings.painting.PaintingStyle;
 import com.vividpaintings.painting.Side;
+import org.joml.Matrix3d;
 import org.joml.Vector3d;
 
 import java.util.ArrayList;
@@ -21,8 +23,14 @@ import java.util.Comparator;
 import java.util.List;
 
 public final class PaintingPainter {
-    // How far things lie behind the image, in blocks
-    private static final double RECESS = 0.004;
+    // The smallest distance between two surfaces that lie behind each other, in blocks
+    private static final double MIN_GAP = 0.004;
+
+    // The background must not come out of the back of the canvas
+    private static final double MAX_GAP = PaintingShape.THICKNESS * 0.75;
+
+    // The depth buffer gets less precise with the square of the distance, so surfaces need a bigger gap if they are far away
+    private static final double GAP_PER_SQUARE_BLOCK = 1 / 200000.0;
 
     // How far the frame stands out in front of the image
     private static final double FRAME_DEPTH = 1 / 32.0;
@@ -36,6 +44,15 @@ public final class PaintingPainter {
     private final Side normal;
     private final Viewer viewer;
     private final Target target;
+    private final boolean shaderPack;
+
+    // Set for each painting
+    private PaintingLayout layout;
+    private ImagePlacement placement;
+    private TileSelector.Area area;
+    private double front; // Where the image is
+    private boolean fromBehind; // Whether the image is seen from its back side
+    private boolean plain; // Whether the current box has a single color instead of a texture
 
     /**
      * Receives rectangles, each one has four vertices that go counterclockwise around it.
@@ -45,13 +62,22 @@ public final class PaintingPainter {
         /**
          * Draw the following rectangles with a part of an image
          * @param transparent Whether the image can have transparent pixels
+         * @param smooth      Whether pixels are blended when they are bigger than the ones of the screen
          */
-        void useImage(AtlasTexture texture, boolean transparent);
+        void useImage(AtlasTexture texture, boolean transparent, boolean smooth);
 
         /**
          * Draw the following rectangles with the texture of a block, texture coordinates from 0 to 1 cover the whole block
+         * @param id          The ID of the block, it is possible that it does not exist
+         * @param behindImage Whether a transparent image follows, then the block has to be drawn before it
          */
-        void useBlock(String id);
+        void useBlock(String id, boolean behindImage);
+
+        /**
+         * Draw the following rectangles with a single color, they are always drawn before everything that follows
+         * @param color The color as `0xRRGGBB`
+         */
+        void useColor(int color);
 
         /**
          * @param x         Position as seen from the center of the painting, in blocks
@@ -78,6 +104,7 @@ public final class PaintingPainter {
         this.normal = state.facing();
         this.viewer = viewer;
         this.target = target;
+        this.shaderPack = target.usesShaderPack();
     }
 
     /**
@@ -88,53 +115,62 @@ public final class PaintingPainter {
     }
 
     private void draw(Artwork artwork, PaintingStyle style) {
-        PaintingLayout layout = PaintingLayout.of(artwork, style);
-        double back = -PaintingShape.THICKNESS / 2;
-        double front = PaintingShape.THICKNESS / 2;
-        if (style.flat()) {
-            // Stay in front of the wall, the depth buffer gets less precise in the distance
-            front = back + Math.max(0.003, viewer.position().lengthSquared() / 200000);
-        }
-
-        // 1. Get the visible parts of the image
-        List<Part> parts = new ArrayList<>();
+        // 1. Find out which parts the painting consists of
+        layout = PaintingLayout.of(artwork, style);
         ClientImage image = artwork.isBlank() ? null : ClientImages.get().use(artwork);
-        if (image != null && image.finestLevel() >= 0) {
-            collectParts(image, layout, front, parts);
+        boolean loaded = image != null && image.finestLevel() >= 0;
+        boolean covered = loaded && !artwork.alpha() && layout.isCovered();
+        // Without a background nothing holds the image in front of the wall, then it lies directly on it like a sticker.
+        // But a painting must never be completely invisible, so this needs an image
+        boolean transparent = style.background().equals(PaintingStyle.TRANSPARENT);
+        boolean hasCanvas = !style.flat() && (!loaded || covered || !transparent);
+
+        double back = -PaintingShape.THICKNESS / 2;
+        double distanceToWall = Math.max(MIN_GAP, viewer.position().lengthSquared() * GAP_PER_SQUARE_BLOCK);
+        double gap = Math.min(MAX_GAP, distanceToWall);
+        front = hasCanvas ? PaintingShape.THICKNESS / 2 : back + distanceToWall;
+
+        // 2. Get the visible parts of the image
+        List<Part> parts = new ArrayList<>();
+        if (loaded) {
+            placement = ImagePlacement.of(artwork, style, layout);
+            area = placement.visibleArea(layout);
+            fromBehind = style.flat() && style.twoSided() && viewer.position().dot(normal.vector()) < front;
+            collectParts(image, parts);
         }
 
-        // 2. Draw the image
-        double left = -layout.width() / 2;
-        double top = layout.height() / 2;
-        double blocksPerPixel = layout.width() / artwork.width();
-        for (Part part : parts) {
-            target.useImage(part.tile.texture(), artwork.alpha());
-            drawPart(part, artwork, left, top, blocksPerPixel, front);
-        }
-        if (style.flat()) return;
-
-        // 3. Draw the canvas behind it
+        // 3. Draw the canvas first, as a transparent image only blends with things that are already there
         double halfWidth = layout.width() / 2;
         double halfHeight = layout.height() / 2;
-        boolean covered = !parts.isEmpty() && !artwork.alpha();
-        target.useBlock(PaintingStyle.CANVAS);
-        drawBox(-halfWidth, -halfHeight, back, halfWidth, halfHeight, parts.isEmpty() ? front : front - RECESS, !covered);
+        if (hasCanvas) {
+            useBackground(transparent ? PaintingStyle.CANVAS : style.background(), artwork.alpha() && !parts.isEmpty());
+            drawBox(-halfWidth, -halfHeight, back, halfWidth, halfHeight, parts.isEmpty() ? front : front - gap, parts.isEmpty() || !covered);
+        }
+
+        // 4. Draw the image
+        boolean smooth = style.filter() == PaintingStyle.Filter.SMOOTH ||
+                         style.filter() == PaintingStyle.Filter.DEFAULT && Config.client().smoothCloseUp;
+        for (Part part : parts) {
+            target.useImage(part.tile.texture(), artwork.alpha(), smooth);
+            drawPart(part, front);
+        }
 
         // Where tiles of different sizes meet, tiny gaps can appear. Put the coarsest version of the image behind them
-        if (covered && parts.size() > 1) {
+        if (hasCanvas && covered && parts.size() > 1) {
             int root = Pyramid.topLevel(artwork.width(), artwork.height());
             Tile tile = ClientImages.get().tiles().want(image, root, 0, 0, PRIORITY_ROOT, ClientImages.get().frame());
             if (tile.isReady()) {
-                target.useImage(tile.texture(), false);
-                drawPart(new Part(tile, root, 0, 0), artwork, left, top, blocksPerPixel, front - RECESS);
+                target.useImage(tile.texture(), false, smooth);
+                drawPart(new Part(tile, root, 0, 0), front - gap);
             }
         }
 
-        // 4. Draw the frame around it
+        // 5. Draw the frame around it
         if (style.hasFrame()) {
-            target.useBlock(style.frame());
-            double w = PaintingStyle.FRAME_WIDTH;
-            double depth = front + FRAME_DEPTH;
+            plain = false;
+            target.useBlock(style.frame(), false);
+            double w = layout.frame();
+            double depth = PaintingShape.THICKNESS / 2 + FRAME_DEPTH;
             drawBox(-halfWidth - w, halfHeight, back, halfWidth + w, halfHeight + w, depth, true);
             drawBox(-halfWidth - w, -halfHeight - w, back, halfWidth + w, -halfHeight, depth, true);
             drawBox(-halfWidth - w, -halfHeight, back, -halfWidth, halfHeight, depth, true);
@@ -143,20 +179,32 @@ public final class PaintingPainter {
     }
 
     /**
+     * Helper to choose what the canvas is made of
+     */
+    private void useBackground(String background, boolean behindImage) {
+        plain = background.equals(PaintingStyle.WHITE) || background.equals(PaintingStyle.BLACK);
+        switch (background) {
+            case PaintingStyle.WHITE -> target.useColor(0xFFFFFF);
+            case PaintingStyle.BLACK -> target.useColor(0x000000);
+            default -> target.useBlock(background, behindImage);
+        }
+    }
+
+    /**
      * A helper function to find the tiles that are needed for the current view
      */
-    private void collectParts(ClientImage image, PaintingLayout layout, double front, List<Part> parts) {
+    private void collectParts(ClientImage image, List<Part> parts) {
         ClientImages images = ClientImages.get();
         Artwork artwork = image.artwork();
-        TileSelector.View view = createView(layout, front);
-        double blocksPerPixel = layout.width() / artwork.width();
+        TileSelector.View view = createView();
 
         // The coarsest tile is always kept, as it can stand in for every other tile
         images.tiles().want(image, Pyramid.topLevel(artwork.width(), artwork.height()), 0, 0, PRIORITY_ROOT, images.frame());
 
-        boolean sharp = TileSelector.select(artwork.width(), artwork.height(), layout.width(), image.finestLevel(), view, (level, tx, ty) -> {
-            double size = ((long) Pyramid.TILE << level) * blocksPerPixel;
-            double distance = view.position().distance((tx + 0.5) * size, (ty + 0.5) * size, 0);
+        boolean sharp = TileSelector.select(area, image.finestLevel(), view, (level, tx, ty) -> {
+            long span = (long) Pyramid.TILE << level;
+            double distance = view.position().distance((tx + 0.5) * span * area.blocksWide() / area.width(),
+                    (ty + 0.5) * span * area.blocksHigh() / area.height(), 0);
 
             Tile tile = images.tiles().get(image, level, tx, ty, distance, images.frame());
             if (tile != null) {
@@ -178,42 +226,69 @@ public final class PaintingPainter {
     /**
      * Helper to describe the camera as seen from the image
      */
-    private TileSelector.View createView(PaintingLayout layout, double front) {
-        Vector3d eye = toImage(viewer.position()).add(layout.width() / 2, layout.height() / 2, -front);
+    private TileSelector.View createView() {
+        // 1. Get the directions of the image in the world
+        Vector3d imageRight = onPainting(placement.columnA(), placement.columnB()).normalize();
+        Vector3d imageDown = onPainting(placement.rowA(), placement.rowB()).normalize();
+        // The back side is the same as the front side for someone who stands at the same place on the other side of the wall
+        Vector3d imageFront = normal.vector().mul(fromBehind ? -1 : 1);
+        Matrix3d toImage = new Matrix3d(imageRight, imageDown, imageFront).transpose();
+
+        // 2. Convert the camera, its position starts at the upper left corner of the image
+        Vector3d corner = onPainting(placement.originA(), placement.originB()).add(normal.vector().mul(front));
         Viewer.Lens lens = viewer.lens();
-        return new TileSelector.View(eye, toImage(viewer.right()), toImage(viewer.down()), toImage(viewer.forward()),
+        return new TileSelector.View(toImage.transform(new Vector3d(viewer.position()).sub(corner)), toImage.transform(new Vector3d(viewer.right())),
+                toImage.transform(new Vector3d(viewer.down())), toImage.transform(new Vector3d(viewer.forward())),
                 lens.halfWidth(), lens.halfHeight(), lens.pixelsAtOne() * ClientImages.get().tiles().detail());
     }
 
     /**
-     * Helper to convert a direction in the world to the directions of the image
+     * Helper to convert a position on the painting to one in the world, as seen from the center of the painting
      */
-    private Vector3d toImage(Vector3d vector) {
-        return new Vector3d(vector.dot(right.vector()), -vector.dot(up.vector()), vector.dot(normal.vector()));
+    private Vector3d onPainting(double a, double b) {
+        return right.vector().mul(a).add(up.vector().mul(b));
     }
 
     /**
      * A helper function to draw a part of the image, the tile can also be a coarser one that covers more than this part
      */
-    private void drawPart(Part part, Artwork artwork, double left, double top, double blocksPerPixel, double depth) {
+    private void drawPart(Part part, double depth) {
+        // 1. Get the pixels, without the ones that are cut off
         long span = (long) Pyramid.TILE << part.level;
-        double x0 = part.tx * span;
-        double y0 = part.ty * span;
-        double x1 = Math.min(artwork.width(), x0 + span);
-        double y1 = Math.min(artwork.height(), y0 + span);
+        double x0 = Math.max(area.x0(), part.tx * span);
+        double y0 = Math.max(area.y0(), part.ty * span);
+        double x1 = Math.min(area.x1(), (part.tx + 1) * span);
+        double y1 = Math.min(area.y1(), (part.ty + 1) * span);
 
-        double a0 = left + x0 * blocksPerPixel;
-        double a1 = left + x1 * blocksPerPixel;
-        double b0 = top - y1 * blocksPerPixel;
-        double b1 = top - y0 * blocksPerPixel;
-        Tile tile = part.tile;
+        // 2. Find them on the painting
+        double a0 = Math.min(placement.a(x0, y0), placement.a(x1, y1));
+        double a1 = Math.max(placement.a(x0, y0), placement.a(x1, y1));
+        double b0 = Math.min(placement.b(x0, y0), placement.b(x1, y1));
+        double b1 = Math.max(placement.b(x0, y0), placement.b(x1, y1));
+
+        // 3. Draw them, the order of the corners decides from which side they can be seen
+        Side direction = imageDirection();
+        imageVertex(part.tile, fromBehind ? a1 : a0, b0, depth, direction);
+        imageVertex(part.tile, fromBehind ? a0 : a1, b0, depth, direction);
+        imageVertex(part.tile, fromBehind ? a0 : a1, b1, depth, direction);
+        imageVertex(part.tile, fromBehind ? a1 : a0, b1, depth, direction);
+    }
+
+    /**
+     * Helper to add a corner of a part of the image
+     */
+    private void imageVertex(Tile tile, double a, double b, double depth, Side direction) {
+        vertex(a, b, depth, tile.u(placement.x(a, b)), tile.v(placement.y(a, b)), direction);
+    }
+
+    /**
+     * Helper to get the direction for surfaces that must keep their original colors
+     */
+    private Side imageDirection() {
         // Minecraft darkens surfaces depending on their direction, which would change the colors of the image.
         // Only surfaces that point up keep their colors, but shader packs need the real direction
-        Side direction = target.usesShaderPack() ? normal : Side.UP;
-        vertex(a0, b0, depth, tile.u(x0), tile.v(y1), direction);
-        vertex(a1, b0, depth, tile.u(x1), tile.v(y1), direction);
-        vertex(a1, b1, depth, tile.u(x1), tile.v(y0), direction);
-        vertex(a0, b1, depth, tile.u(x0), tile.v(y0), direction);
+        if (!shaderPack) return Side.UP;
+        return fromBehind ? normal.opposite() : normal;
     }
 
     /**
@@ -252,10 +327,17 @@ public final class PaintingPainter {
     private void drawQuad(double width, double height, Side direction,
                           double a0, double b0, double c0, double a1, double b1, double c1,
                           double a2, double b2, double c2, double a3, double b3, double c3) {
-        vertex(a0, b0, c0, 0, height, direction);
-        vertex(a1, b1, c1, width, height, direction);
-        vertex(a2, b2, c2, width, 0, direction);
-        vertex(a3, b3, c3, 0, 0, direction);
+        // Leave out what points away from the player, otherwise it would be visible through transparent blocks.
+        // Shader packs also draw from the view of the sun, so they need everything
+        Vector3d toViewer = new Vector3d(viewer.position()).sub(onPainting(a0, b0)).sub(normal.vector().mul(c0));
+        if (!shaderPack && toViewer.dot(direction.vector()) <= 0) return;
+
+        // A white background has to be really white
+        Side lighting = plain && direction == normal ? imageDirection() : direction;
+        vertex(a0, b0, c0, 0, height, lighting);
+        vertex(a1, b1, c1, width, height, lighting);
+        vertex(a2, b2, c2, width, 0, lighting);
+        vertex(a3, b3, c3, 0, 0, lighting);
     }
 
     private void vertex(double a, double b, double c, double u, double v, Side direction) {

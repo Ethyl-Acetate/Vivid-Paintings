@@ -10,8 +10,10 @@ import com.vividpaintings.network.Packets;
 import com.vividpaintings.network.Protocol;
 import com.vividpaintings.painting.Artwork;
 import com.vividpaintings.painting.GalleryEntry;
+import com.vividpaintings.painting.PaintingShape;
 import com.vividpaintings.painting.PaintingState;
 import com.vividpaintings.painting.PaintingStyle;
+import com.vividpaintings.painting.Side;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -81,7 +83,7 @@ class ServerTest {
      */
     private static final class Painting implements WorldPainting {
         private PaintingState state = PaintingState.DEFAULT;
-        private int maxSize = PaintingStyle.MAX_SIZE;
+        private final List<PaintingShape> others = new ArrayList<>();
         private boolean editable = true;
         private boolean claimed;
 
@@ -96,8 +98,32 @@ class ServerTest {
         }
 
         @Override
-        public boolean hasSpace() {
-            return state.style().width() <= maxSize;
+        public PaintingShape shapeOf(PaintingState other) {
+            return PaintingShape.of(other, 0, 0, 0);
+        }
+
+        @Override
+        public List<PaintingShape> neighbors(PaintingShape area) {
+            return others.stream().filter(other -> overlap(area, other)).toList();
+        }
+
+        private static boolean overlap(PaintingShape a, PaintingShape b) {
+            return a.minX() < b.maxX() - 1e-3 && b.minX() < a.maxX() - 1e-3 && a.minY() < b.maxY() - 1e-3 && b.minY() < a.maxY() - 1e-3;
+        }
+
+        /**
+         * Hang up another painting next to it
+         */
+        private void addOther(int x, int y, int width, int height) {
+            PaintingState other = state.withStyle(PaintingStyle.DEFAULT.withSize(width, height));
+            others.add(PaintingShape.of(other.withArtwork(Artwork.BLANK), x, y, 0));
+        }
+
+        /**
+         * Check whether the painting covers another one
+         */
+        private boolean isBlocked() {
+            return !neighbors(shapeOf(state)).isEmpty();
         }
 
         @Override
@@ -606,30 +632,110 @@ class ServerTest {
         PaintingStyle style = PaintingStyle.DEFAULT.withSize(3, 3);
 
         // Images of others that are hidden
-        bob.say(new Packets.EditPainting(7, Optional.of(hidden.id()), style));
+        bob.say(new Packets.EditPainting(5, 7, Optional.of(hidden.id()), style, false));
         assertEquals(PaintingState.DEFAULT, painting.state);
 
         // Land of someone else
         painting.claimed = true;
-        bob.say(new Packets.EditPainting(7, Optional.of(visible.id()), style));
+        bob.say(new Packets.EditPainting(5, 7, Optional.of(visible.id()), style, false));
         assertEquals(PaintingState.DEFAULT, painting.state);
         assertEquals(List.of("protected"), bob.errors);
         painting.claimed = false;
         painting.editable = false;
-        bob.say(new Packets.EditPainting(7, Optional.of(visible.id()), style));
+        bob.say(new Packets.EditPainting(5, 7, Optional.of(visible.id()), style, false));
         assertEquals(PaintingState.DEFAULT, painting.state);
         painting.editable = true;
 
-        // Not enough space, the image is still shown
-        painting.maxSize = 2;
-        bob.say(new Packets.EditPainting(7, Optional.of(visible.id()), style));
+        // Not enough space in any direction, the image is still shown
+        for (int i = 0; i < 9; i++) {
+            if (i != 4) {
+                painting.addOther(i % 3 - 1, i / 3 - 1, 1, 1);
+            }
+        }
+        bob.received.clear();
+        bob.say(new Packets.EditPainting(5, 7, Optional.of(visible.id()), style, false));
         assertEquals(visible.artwork(), painting.state.artwork());
         assertEquals(PaintingStyle.DEFAULT, painting.state.style());
+        assertEquals(List.of(new Packets.PaintingEdited(5, visible.artwork(), PaintingStyle.DEFAULT)), bob.received);
+        assertEquals("no_space", bob.errors.get(bob.errors.size() - 1));
 
-        painting.maxSize = 16;
-        bob.say(new Packets.EditPainting(7, Optional.empty(), style));
+        painting.others.clear();
+        bob.say(new Packets.EditPainting(5, 7, Optional.empty(), style, false));
         assertEquals(visible.artwork(), painting.state.artwork());
         assertEquals(style, painting.state.style());
+    }
+
+    /**
+     * Paintings move out of the way, but not too far and never on top of each other
+     */
+    @Test
+    void paintingsAvoidOthers() {
+        Player player = new Player("Alice");
+        Painting painting = new Painting();
+        painting.state = PaintingState.DEFAULT.withDirection(Side.SOUTH, Side.NORTH);
+        player.paintings.put(1, painting);
+
+        // 1. There is a painting directly on the right, so it has to grow to the left
+        painting.addOther(1, 0, 1, 1);
+        PaintingStyle wanted = PaintingStyle.DEFAULT.withSize(3, 1);
+        player.say(new Packets.EditPainting(1, 1, Optional.empty(), wanted, false));
+        assertEquals(wanted.withOffset(-16, 0), painting.state.style());
+        assertEquals(new Packets.PaintingEdited(1, Artwork.BLANK, painting.state.style()), player.find(Packets.PaintingEdited.class));
+
+        // 2. It can also go around a corner, but it does not move farther than needed
+        painting.addOther(-1, 0, 1, 1);
+        painting.state = painting.state.withStyle(PaintingStyle.DEFAULT);
+        player.say(new Packets.EditPainting(2, 1, Optional.empty(), wanted, false));
+        assertEquals(PaintingStyle.DEFAULT, painting.state.style());
+        assertEquals(List.of("no_space"), player.errors);
+        player.say(new Packets.EditPainting(3, 1, Optional.empty(), PaintingStyle.DEFAULT.withSize(1, 3), false));
+        assertEquals(PaintingStyle.DEFAULT.withSize(1, 3), painting.state.style());
+
+        // 3. A player who moves it by hand gets exactly this position or nothing
+        painting.state = painting.state.withStyle(PaintingStyle.DEFAULT);
+        player.say(new Packets.EditPainting(4, 1, Optional.empty(), PaintingStyle.DEFAULT.withOffset(1, 0), true));
+        assertEquals(PaintingStyle.DEFAULT, painting.state.style());
+        player.say(new Packets.EditPainting(5, 1, Optional.empty(), PaintingStyle.DEFAULT.withOffset(0, 1), true));
+        assertEquals(PaintingStyle.DEFAULT.withOffset(0, 1), painting.state.style());
+    }
+
+    /**
+     * Compare the result with a simple search through all positions
+     */
+    @Test
+    void closestSpaceIsFound() {
+        Random random = new Random(5);
+        int moved = 0;
+        for (int i = 0; i < 300; i++) {
+            Painting painting = new Painting();
+            painting.state = PaintingState.DEFAULT.withDirection(Side.SOUTH, Side.NORTH);
+            for (int j = 0; j < 4; j++) {
+                painting.addOther(random.nextInt(9) - 4, random.nextInt(9) - 4, 1 + random.nextInt(2), 1 + random.nextInt(2));
+            }
+            PaintingState wanted = painting.state.withStyle(PaintingStyle.DEFAULT.withSize(1 + random.nextInt(4), 1 + random.nextInt(4)));
+            PaintingState found = SpaceFinder.find(painting, wanted, 32);
+
+            int best = Integer.MAX_VALUE;
+            for (int x = -32; x <= 32; x++) {
+                for (int y = -32; y <= 32; y++) {
+                    PaintingStyle style = wanted.style().withOffset(x, y);
+                    painting.state = wanted.withStyle(style);
+                    if (painting.state.style().equals(style) && !painting.isBlocked()) {
+                        best = Math.min(best, x * x + y * y);
+                    }
+                }
+            }
+            if (found == null) {
+                assertEquals(Integer.MAX_VALUE, best);
+                continue;
+            }
+            int x = found.style().offsetX();
+            int y = found.style().offsetY();
+            assertEquals(best, x * x + y * y);
+            moved += best > 0 ? 1 : 0;
+        }
+        // Make sure that the test did test something
+        assertTrue(moved > 30, "Only " + moved + " were moved");
     }
 
     @Test
@@ -640,10 +746,13 @@ class ServerTest {
         int changes = 0;
         for (int i = 0; i < 1000; i++) {
             painting.state = PaintingState.DEFAULT;
-            player.say(new Packets.EditPainting(1, Optional.empty(), PaintingStyle.DEFAULT.withSize(2, 2)));
+            player.say(new Packets.EditPainting(5, 1, Optional.empty(), PaintingStyle.DEFAULT.withSize(2, 2), false));
             changes += painting.state == PaintingState.DEFAULT ? 0 : 1;
         }
         assertEquals(30, changes);
+        // Requests over the limit are not answered either
+        assertEquals(30, player.received.size());
+        player.received.clear();
 
         // Only the last one of many requests for a page is answered
         for (int i = 0; i < 1000; i++) {
@@ -655,7 +764,7 @@ class ServerTest {
         time += 10_000_000_000L;
         for (int i = 0; i < 200; i++) {
             painting.state = PaintingState.DEFAULT;
-            player.say(new Packets.EditPainting(1, Optional.empty(), PaintingStyle.DEFAULT.withSize(2, 2)));
+            player.say(new Packets.EditPainting(5, 1, Optional.empty(), PaintingStyle.DEFAULT.withSize(2, 2), false));
             assertEquals(2, painting.state.style().width());
             time += 100_000_000;
         }

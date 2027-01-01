@@ -6,11 +6,13 @@ import com.vividpaintings.Platform;
 import com.vividpaintings.VividPaintings;
 import com.vividpaintings.entity.PaintingEntity;
 import com.vividpaintings.network.Network;
+import com.vividpaintings.painting.PaintingShape;
 import com.vividpaintings.painting.PaintingState;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -100,8 +102,13 @@ public record GameUser(MinecraftServer server, GameProfile profile) implements U
         }
 
         @Override
-        public boolean hasSpace() {
-            return painting.survives();
+        public PaintingShape shapeOf(PaintingState state) {
+            return painting.shapeOf(state);
+        }
+
+        @Override
+        public List<PaintingShape> neighbors(PaintingShape area) {
+            return painting.neighbors(area).stream().map(other -> other.shapeOf(other.state())).toList();
         }
 
         @Override

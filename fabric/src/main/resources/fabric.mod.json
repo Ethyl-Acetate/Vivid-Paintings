@@ -10,6 +10,7 @@
     "main": ["com.vividpaintings.fabric.VividPaintingsFabric"],
     "client": ["com.vividpaintings.fabric.VividPaintingsFabricClient"]
   },
+  "mixins": ["${mod_id}.mixins.json"],
   "depends": {
     "java": ">=21",
     "minecraft": "~${minecraft_version}",

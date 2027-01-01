@@ -27,7 +27,7 @@ public interface Canvas {
     void tooltip(List<Text> lines, int x, int y);
 
     /**
-     * Draw the texture of a block with a size of 16x16
+     * Draw the texture of a block with a size of 16x16, the same one that is used for frames and backgrounds
      */
     void block(String id, int x, int y);
 

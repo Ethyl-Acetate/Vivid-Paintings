@@ -53,6 +53,8 @@ public final class PaintingClient {
             Uploader.onResult(p);
         } else if (packet instanceof Packets.GalleryPage p && platform.menu() instanceof GalleryMenu menu) {
             menu.show(p);
+        } else if (packet instanceof Packets.PaintingEdited p && platform.menu() != null) {
+            platform.menu().edited(p);
         }
     }
 

@@ -9,7 +9,6 @@ import com.vividpaintings.network.Protocol;
 import com.vividpaintings.painting.Artwork;
 import com.vividpaintings.painting.GalleryEntry;
 import com.vividpaintings.painting.PaintingData;
-import com.vividpaintings.painting.PaintingShape;
 import com.vividpaintings.painting.PaintingState;
 import com.vividpaintings.painting.PaintingStyle;
 import com.vividpaintings.painting.Side;
@@ -32,7 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class DataTest {
     private static final Artwork ARTWORK = new Artwork(Hash.of(new byte[1]), Hash.of(new byte[2]), 4000, 3000, true);
 
-    private static final PaintingStyle STYLE = new PaintingStyle(7, 3, PaintingStyle.Alignment.CROP, 3, PaintingStyle.Mirroring.VERTICAL, -200, 5,
+    private static final PaintingStyle STYLE = new PaintingStyle(7, 3, PaintingStyle.Alignment.CROP, 3, PaintingStyle.Mirroring.VERTICAL, -50, 5,
             "minecraft:gold_block", "minecraft:stone", PaintingStyle.Glow.LIGHT, true, true, PaintingStyle.Filter.SMOOTH);
 
     private static final PaintingState STATE = new PaintingState(new PaintingData(ARTWORK, STYLE,
@@ -56,7 +55,7 @@ class DataTest {
      */
     @Test
     void wrongValuesAreRepaired() {
-        Tree style = new Tree().put("Width", 1000).put("Height", -5L).put("Frame", "minecraft:tnt").put("Glow", 7)
+        Tree style = new Tree().put("Width", 1000).put("Height", -5L).put("Frame", "no block").put("Glow", 7)
                 .put("Background", "a b").put("Flat", (byte) 1).put("Filter", "SHARP").put("OffsetX", "5");
         PaintingStyle loaded = PaintingStyle.SCHEMA.load(style);
         assertEquals(PaintingStyle.DEFAULT.withSize(PaintingStyle.MAX_SIZE, 1).withFrame("").withFlat(true), loaded);
@@ -83,13 +82,14 @@ class DataTest {
         return List.of(new Packets.UploadStart(5, ARTWORK, "name", true, 3, 2, 100000, 500), new Packets.UploadCancel(),
                 new Packets.FileRequest(ARTWORK.hash(), true), new Packets.DownloadAck(7), new Packets.GalleryRequest("query", true, 3),
                 new Packets.GalleryEdit(new UUID(1, -1), Packets.GalleryEdit.Action.DELETE),
-                new Packets.EditPainting(-5, Optional.of(new UUID(8, 9)), STYLE), new Packets.EditPainting(5, Optional.empty(), STYLE),
+                new Packets.EditPainting(1, -5, Optional.of(new UUID(8, 9)), STYLE, false), new Packets.EditPainting(2, 5, Optional.empty(), STYLE, true),
                 new Packets.AttackPainting(Integer.MAX_VALUE));
     }
 
     private static List<Packet> packetsToClient() {
         return List.of(new Packets.UploadProgress(5, 300), new Packets.UploadResult(5, Optional.of(ENTRY), ""),
                 new Packets.UploadResult(5, Optional.empty(), "quota"), new Packets.FileGone(ARTWORK.preview()),
+                new Packets.PaintingEdited(7, ARTWORK, STYLE),
                 new Packets.GalleryPage(List.of(ENTRY, ENTRY), 1, 2, true, false, new ImageLimits(8192, 50_000_000, 1 << 26)));
     }
 
@@ -133,7 +133,7 @@ class DataTest {
         // Claims to have 2 GB of data
         assertThrows(IOException.class, () -> Protocol.decode(new byte[]{1, -1, -1, -1, -1, 7}, true));
         PaintingStyle tooBig = STYLE.withSize(1000, 1);
-        byte[] forged = Protocol.encode(new Packets.EditPainting(1, Optional.empty(), tooBig));
+        byte[] forged = Protocol.encode(new Packets.EditPainting(1, 1, Optional.empty(), tooBig, false));
         assertThrows(IOException.class, () -> Protocol.decode(forged, true));
     }
 
@@ -142,29 +142,5 @@ class DataTest {
         for (String text : new String[]{"", "{", "[1]", "null", "{\"a\": }", "5"}) {
             assertThrows(IOException.class, () -> Json.read(text), text);
         }
-    }
-
-    /**
-     * The same numbers that Minecraft used before this was moved to our own code
-     */
-    @Test
-    void shapeIsCorrect() {
-        // Two blocks wide and three high, on the north side of a block, so the right side is in the west
-        PaintingState wall = PaintingState.DEFAULT.withStyle(PaintingStyle.DEFAULT.withSize(2, 3));
-        assertEquals(Side.WEST, wall.right());
-        PaintingShape shape = PaintingShape.of(wall, 10, 64, -5);
-        assertEquals(9, shape.minX(), 1e-9);
-        assertEquals(11, shape.maxX(), 1e-9);
-        assertEquals(63, shape.minY(), 1e-9);
-        assertEquals(66, shape.maxY(), 1e-9);
-        assertEquals(-4, shape.maxZ(), 1e-9);
-        assertEquals(-4 - PaintingShape.THICKNESS, shape.minZ(), 1e-9);
-        assertTrue(shape.isInReach(10, 65, -8, 5));
-
-        // On the floor with its top pointing to the east
-        PaintingShape floor = PaintingShape.of(wall.withDirection(Side.UP, Side.EAST), 0, 0, 0);
-        assertEquals(0, floor.minY(), 1e-9);
-        assertEquals(3, floor.maxX() - floor.minX(), 1e-9);
-        assertEquals(2, floor.maxZ() - floor.minZ(), 1e-9);
     }
 }

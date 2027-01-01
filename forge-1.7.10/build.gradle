@@ -68,7 +68,8 @@ processResources {
             def target = new File(destinationDir, "assets/vividpaintings/lang/${language}_${country.toUpperCase()}.lang")
             target.parentFile.mkdirs()
             target.setText(new JsonSlurper().parse(file, 'UTF-8').collect { key, value ->
-                "${key.startsWith('item.') || key.startsWith('entity.') ? key + '.name' : key}=${value}"
+                // Each line is its own text, `GameCanvas` turns this into a new line again
+                "${key.startsWith('item.') || key.startsWith('entity.') ? key + '.name' : key}=${value.replace('\n', '\\n')}"
             }.join('\n'), 'UTF-8')
         }
     }

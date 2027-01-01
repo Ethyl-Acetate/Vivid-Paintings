@@ -7,7 +7,8 @@ import com.mojang.blaze3d.vertex.BufferUploader;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.Tesselator;
 import com.mojang.blaze3d.vertex.VertexFormat;
-import com.vividpaintings.client.GameClient;
+import com.vividpaintings.Config;
+import com.vividpaintings.client.BlockLook;
 import com.vividpaintings.client.tile.AtlasTexture;
 import com.vividpaintings.client.tile.PageTexture;
 import net.minecraft.client.Minecraft;
@@ -20,11 +21,11 @@ import org.joml.Matrix4f;
 
 import java.util.List;
 
-record GameCanvas(GuiGraphics graphics) implements Canvas {
+public record GameCanvas(GuiGraphics graphics) implements Canvas {
     /**
      * Translate a text
      */
-    static Component translate(Text text) {
+    public static Component translate(Text text) {
         MutableComponent component = text.translated() ? Component.translatable(text.value(), text.arguments().toArray()) : Component.literal(text.value());
         // White is the default everywhere, and disabled buttons can only turn gray if there is no color
         return text.color() == Text.WHITE ? component : component.withColor(text.color() & 0xFFFFFF);
@@ -61,7 +62,9 @@ record GameCanvas(GuiGraphics graphics) implements Canvas {
 
     @Override
     public void block(String id, int x, int y) {
-        graphics.blit(x, y, 0, 16, 16, GameClient.sprite(id));
+        BlockLook look = BlockLook.of(id);
+        int color = look.color();
+        graphics.blit(x, y, 0, 16, 16, look.sprite(), (color >> 16 & 255) / 255f, (color >> 8 & 255) / 255f, (color & 255) / 255f, 1);
     }
 
     @Override
@@ -70,7 +73,9 @@ record GameCanvas(GuiGraphics graphics) implements Canvas {
         graphics.flush();
         RenderSystem.enableBlend();
         RenderSystem.setShader(GameRenderer::getPositionTexShader);
-        RenderSystem.setShaderTexture(0, ((PageTexture) texture).location());
+        PageTexture page = (PageTexture) texture;
+        page.setSmooth(Config.client().smoothCloseUp);
+        RenderSystem.setShaderTexture(0, page.location(false));
         Matrix4f pose = graphics.pose().last().pose();
         BufferBuilder builder = Tesselator.getInstance().begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX);
         builder.addVertex(pose, (float) x0, (float) y0, 0).setUv(u0, v0);

@@ -16,11 +16,31 @@ public final class TileSelector {
     // Added to the field of view, as the camera shakes a bit while walking
     private static final double ANGLE_MARGIN = Math.toRadians(3);
 
+    // How many more texels than needed a stretched image can have in one direction
+    private static final double MAX_STRETCH = 4;
+
     /**
      * Receives the chosen tiles
      */
     public interface Output {
         void tile(int level, int tx, int ty);
+    }
+
+    /**
+     * How the image is shown
+     * @param width      Width of the image in pixels
+     * @param height     Height of the image in pixels
+     * @param blocksWide Width of the image in blocks
+     * @param blocksHigh Height of the image in blocks, its pixels do not have to be squares
+     * @param x0         Left edge of the visible part in pixels, like the following three
+     */
+    public record Area(int width, int height, double blocksWide, double blocksHigh, double x0, double y0, double x1, double y1) {
+        /**
+         * Create an area where the whole image is visible
+         */
+        public static Area whole(int width, int height, double blocksWide, double blocksHigh) {
+            return new Area(width, height, blocksWide, blocksHigh, 0, 0, width, height);
+        }
     }
 
     /**
@@ -37,19 +57,25 @@ public final class TileSelector {
     public record View(Vector3d position, Vector3d right, Vector3d down, Vector3d forward, double halfWidth, double halfHeight, double pixelsAtOne) {
     }
 
-    private final int width;
-    private final int height;
-    private final double texelsPerBlock;
+    private final Area area;
+    private final double blocksPerPixelX;
+    private final double blocksPerPixelY;
+    private final double texelsPerBlock; // Used to choose the level
     private final int finestLevel;
     private final View view;
     private final Output output;
     private final double minCos; // Cosine of the angle between the viewing direction and the corners of the screen
     private boolean satisfied = true;
 
-    private TileSelector(int width, int height, double blocksWide, int finestLevel, View view, Output output) {
-        this.width = width;
-        this.height = height;
-        this.texelsPerBlock = width / blocksWide;
+    private TileSelector(Area area, int finestLevel, View view, Output output) {
+        this.area = area;
+        this.blocksPerPixelX = area.blocksWide / area.width;
+        this.blocksPerPixelY = area.blocksHigh / area.height;
+        // A stretched image has more texels in one direction, it has to be sharp in the other one too.
+        // But if it is stretched very far, this would make it flicker
+        double fewest = 1 / Math.max(blocksPerPixelX, blocksPerPixelY);
+        double most = 1 / Math.min(blocksPerPixelX, blocksPerPixelY);
+        this.texelsPerBlock = Math.max(fewest, most / MAX_STRETCH);
         this.finestLevel = finestLevel;
         this.view = view;
         this.output = output;
@@ -58,18 +84,15 @@ public final class TileSelector {
 
     /**
      * Select the tiles
-     * @param width       Width of the image in pixels
-     * @param height      Height of the image in pixels
-     * @param blocksWide  Width of the image in blocks
      * @param finestLevel The finest level that can be used
      * @return            true if it looks sharp, false if finer levels than `finestLevel` are needed
      */
-    public static boolean select(int width, int height, double blocksWide, int finestLevel, View view, Output output) {
+    public static boolean select(Area area, int finestLevel, View view, Output output) {
         // Nothing can be seen from behind
         if (view.position.z <= 0) return true;
 
-        TileSelector selector = new TileSelector(width, height, blocksWide, finestLevel, view, output);
-        selector.visit(Pyramid.topLevel(width, height), 0, 0);
+        TileSelector selector = new TileSelector(area, finestLevel, view, output);
+        selector.visit(Pyramid.topLevel(area.width, area.height), 0, 0);
         return selector.satisfied;
     }
 
@@ -77,15 +100,14 @@ public final class TileSelector {
      * A helper function to use a tile or to split it
      */
     private void visit(int level, int tx, int ty) {
-        // 1. Get the area of the tile in blocks
+        // 1. Get the visible area of the tile in blocks
         long span = (long) Pyramid.TILE << level;
-        // This tile is completely outside of the image
-        if (tx * span >= width || ty * span >= height) return;
-
-        double x0 = tx * span / texelsPerBlock;
-        double y0 = ty * span / texelsPerBlock;
-        double x1 = Math.min(width, (tx + 1) * span) / texelsPerBlock;
-        double y1 = Math.min(height, (ty + 1) * span) / texelsPerBlock;
+        double x0 = Math.max(area.x0, tx * span) * blocksPerPixelX;
+        double y0 = Math.max(area.y0, ty * span) * blocksPerPixelY;
+        double x1 = Math.min(area.x1, (tx + 1) * span) * blocksPerPixelX;
+        double y1 = Math.min(area.y1, (ty + 1) * span) * blocksPerPixelY;
+        // This tile is completely outside of the image, or it was cut off
+        if (x0 >= x1 || y0 >= y1) return;
 
         // 2. Skip it if it is not on the screen
         if (!isVisible(x0, y0, x1, y1)) return;

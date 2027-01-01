@@ -1,6 +1,7 @@
 // `Platform.java`: The few things that work differently on each mod loader
 package com.vividpaintings;
 
+import com.vividpaintings.entity.BigPaintings;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
@@ -36,6 +37,7 @@ public interface Platform {
      */
     static void start(Platform platform, Path configDirectory) {
         Holder.instance = platform;
+        BigPaintings.check();
         VividPaintings.start(new GameLog(LoggerFactory.getLogger(VividPaintings.MOD_ID)), configDirectory);
     }
 

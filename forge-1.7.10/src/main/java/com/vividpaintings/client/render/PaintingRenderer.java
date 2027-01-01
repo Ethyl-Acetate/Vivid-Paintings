@@ -102,43 +102,58 @@ public class PaintingRenderer extends Render {
         private final Tessellator tessellator = Tessellator.instance;
         private IIcon icon; // null while drawing an image
         private boolean drawing;
-        private boolean blending;
+
+        /**
+         * A helper function to draw everything that was collected and to get ready for something else
+         * @param transparent Whether the next things can have transparent pixels
+         */
+        private void start(boolean transparent) {
+            finish();
+            if (transparent) {
+                GL11.glEnable(GL11.GL_BLEND);
+                OpenGlHelper.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA, GL11.GL_ONE, GL11.GL_ZERO);
+            }
+            tessellator.startDrawingQuads();
+            drawing = true;
+        }
 
         /**
          * Draw everything that was collected for the last texture
          */
         private void finish() {
-            if (drawing) {
-                tessellator.draw();
-                drawing = false;
-            }
-            if (blending) {
-                GL11.glDisable(GL11.GL_BLEND);
-                blending = false;
-            }
+            if (!drawing) return;
+
+            tessellator.draw();
+            drawing = false;
+            // Leave the normal settings
+            GL11.glEnable(GL11.GL_TEXTURE_2D);
+            GL11.glDisable(GL11.GL_BLEND);
+            GL11.glColor4f(1, 1, 1, 1);
         }
 
         @Override
-        public void useImage(AtlasTexture texture, boolean transparent) {
-            finish();
-            ((PageTexture) texture).bind();
+        public void useImage(AtlasTexture texture, boolean transparent, boolean smooth) {
+            start(transparent);
+            ((PageTexture) texture).bind(smooth);
             icon = null;
-            if (transparent) {
-                GL11.glEnable(GL11.GL_BLEND);
-                OpenGlHelper.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA, GL11.GL_ONE, GL11.GL_ZERO);
-                blending = true;
-            }
-            tessellator.startDrawingQuads();
-            drawing = true;
         }
 
         @Override
-        public void useBlock(String id) {
-            finish();
+        public void useBlock(String id, boolean behindImage) {
+            // Everything is drawn in the right order anyway, so it does not matter whether something follows
+            BlockLook look = BlockLook.of(id);
+            start(look.isTranslucent());
             Minecraft.getMinecraft().getTextureManager().bindTexture(TextureMap.locationBlocksTexture);
-            icon = BlockLook.icon(id);
-            tessellator.startDrawingQuads();
-            drawing = true;
+            tessellator.setColorOpaque_I(look.color());
+            icon = look.icon();
+        }
+
+        @Override
+        public void useColor(int color) {
+            start(false);
+            GL11.glDisable(GL11.GL_TEXTURE_2D);
+            tessellator.setColorOpaque_I(color);
+            icon = null;
         }
 
         @Override
