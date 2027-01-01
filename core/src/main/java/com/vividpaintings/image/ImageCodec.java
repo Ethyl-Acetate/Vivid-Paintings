@@ -19,31 +19,57 @@ public final class ImageCodec {
     // Created directly, as mod loaders hide our libraries from the lookup of `ImageIO`
     private static final WebPImageReaderSpi WEBP = new WebPImageReaderSpi();
 
-    /**
-     * The size of an image as it is shown, so after applying its rotation
-     */
-    public record Size(int width, int height) {
-    }
+    // Bytes per pixel to decode a format we do not know, the most expensive common one is an animated WebP
+    private static final int UNKNOWN_FORMAT_MEMORY = 32;
 
     private ImageCodec() {
     }
 
     /**
-     * Read only the size of an image, without decoding its pixels
-     * @throws IOException if the format is unknown or the file is damaged
+     * Decode an image at full size
+     * @throws IOException if the file is damaged or if there is not enough memory
      */
-    public static Size readSize(byte[] file) throws IOException {
-        ImageFormat format = ImageFormat.detect(file);
-        if (format == null) throw new IOException("Unknown image format");
+    public static PixelBuffer decode(ImageFile file) throws IOException {
+        ImageInfo info = file.info();
+        ImageLimits.checkMemory(info.memoryNeeded(file.data().length));
+        PixelBuffer pixels = toPixels(read(createReader(info.format()), file.data(), null));
+        return rotate(pixels, info.orientation());
+    }
 
-        ImageReader reader = createReader(format);
-        try (ImageInputStream input = new MemoryCacheImageInputStream(new ByteArrayInputStream(file))) {
+    /**
+     * Decode a file whose format we do not store, such as BMP, or the first frame of an animated one
+     * @param limits Checked before decoding, as even a tiny file can contain a gigantic image
+     * @return       the pixels, null if the format is unknown
+     */
+    public static PixelBuffer decodeOther(byte[] file, ImageLimits limits) throws IOException {
+        ImageReader reader = null;
+        if (ImageFormat.detect(file) == ImageFormat.WEBP) {
+            reader = createReader(ImageFormat.WEBP);
+        } else {
+            try (ImageInputStream input = openStream(file)) {
+                Iterator<ImageReader> readers = ImageIO.getImageReaders(input);
+                if (readers.hasNext()) {
+                    reader = readers.next();
+                }
+            }
+        }
+        return reader == null ? null : toPixels(read(reader, file, limits));
+    }
+
+    /**
+     * A helper function to let a reader decode a file
+     * @param limits The allowed size, null if it was already checked
+     */
+    private static BufferedImage read(ImageReader reader, byte[] file, ImageLimits limits) throws IOException {
+        try (ImageInputStream input = openStream(file)) {
             reader.setInput(input, true, true);
-            int width = reader.getWidth(0);
-            int height = reader.getHeight(0);
-            // Orientations from 5 on swap width and height
-            boolean swap = format == ImageFormat.JPEG && MetadataStripper.orientation(file) >= 5;
-            return swap ? new Size(height, width) : new Size(width, height);
+            if (limits != null) {
+                int width = reader.getWidth(0);
+                int height = reader.getHeight(0);
+                limits.check(width, height);
+                ImageLimits.checkMemory((long) width * height * UNKNOWN_FORMAT_MEMORY + file.length);
+            }
+            return reader.read(0);
         } catch (RuntimeException e) {
             // The readers throw all kinds of exceptions on damaged files
             throw new IOException("The image file is damaged", e);
@@ -52,27 +78,8 @@ public final class ImageCodec {
         }
     }
 
-    /**
-     * Decode an image at full size
-     * @throws IOException if the format is unknown or the file is damaged
-     */
-    public static PixelBuffer decode(byte[] file) throws IOException {
-        ImageFormat format = ImageFormat.detect(file);
-        if (format == null) throw new IOException("Unknown image format");
-
-        BufferedImage image;
-        ImageReader reader = createReader(format);
-        try (ImageInputStream input = new MemoryCacheImageInputStream(new ByteArrayInputStream(file))) {
-            reader.setInput(input, true, true);
-            image = reader.read(0);
-        } catch (RuntimeException e) {
-            throw new IOException("The image file is damaged", e);
-        } finally {
-            reader.dispose();
-        }
-
-        PixelBuffer pixels = toPixels(image);
-        return format == ImageFormat.JPEG ? rotate(pixels, MetadataStripper.orientation(file)) : pixels;
+    private static ImageInputStream openStream(byte[] file) {
+        return new MemoryCacheImageInputStream(new ByteArrayInputStream(file));
     }
 
     /**

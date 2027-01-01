@@ -1,15 +1,18 @@
 // `ImageFiles.java`: The disk cache of this computer, holds images that are already cut into tiles
 package com.vividpaintings.client.tile;
 
-import com.vividpaintings.Artwork;
 import com.vividpaintings.Config;
 import com.vividpaintings.VividPaintings;
+import com.vividpaintings.image.Hash;
 import com.vividpaintings.image.ImageCodec;
+import com.vividpaintings.image.ImageFile;
 import com.vividpaintings.image.PixelBuffer;
 import com.vividpaintings.image.Pyramid;
 import com.vividpaintings.image.TileFile;
+import com.vividpaintings.painting.Artwork;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
@@ -18,54 +21,73 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.stream.Stream;
 
+/**
+ * Every server has its own folder. Otherwise a server could find out what the player saw on another one,
+ * by checking which images do not have to be downloaded
+ */
 public final class ImageFiles {
-    // Bytes per pixel while decoding, the decoder and we both need a copy
-    private static final int DECODE_BYTES = 8;
-
+    private final Path root;
     private final Path directory;
 
-    public ImageFiles(Path directory) {
-        this.directory = directory;
+    /**
+     * Constructor
+     * @param root   The folder for all servers
+     * @param server Something that is different for each server
+     */
+    public ImageFiles(Path root, String server) {
+        this.root = root;
+        // Addresses can contain characters that are not allowed in file names, half of the hash is enough to be unique
+        this.directory = root.resolve(Hash.of(server.getBytes(StandardCharsets.UTF_8)).substring(0, Hash.LENGTH / 2));
     }
 
-    private Path path(String hash, boolean full) {
-        if (!Artwork.isHash(hash)) throw new IllegalArgumentException("Not a hash");
-        return directory.resolve(hash.substring(0, 2)).resolve(hash + (full ? ".full" : ".preview"));
+    private Path path(String hash) {
+        if (!Hash.isValid(hash)) throw new IllegalArgumentException("The text is not a hash.");
+        return directory.resolve(hash.substring(0, 2)).resolve(hash);
     }
 
     /**
      * Open an image from the cache
-     * @return the file, null if it is not cached
+     * @param full Whether to open the original instead of the preview
+     * @return     the file, null if it is not cached
      */
     public TileFile open(Artwork artwork, boolean full) {
-        Path path = path(artwork.hash(), full);
+        Path path = path(artwork.file(full));
         if (!Files.exists(path)) return null;
 
         try {
             // Remember when it was used, so the oldest files can be removed first
             Files.setLastModifiedTime(path, FileTime.fromMillis(System.currentTimeMillis()));
-            return TileFile.open(path);
+            TileFile file = TileFile.open(path);
+            // The server could claim a different size for the same image
+            if (file.matches(artwork.width(), artwork.height()) && file.firstLevel() == firstLevel(artwork, full)) return file;
+
+            file.close();
         } catch (IOException e) {
             VividPaintings.LOGGER.warn("Ignoring a damaged file in the image cache: {}", e.getMessage());
-            return null;
         }
+        return null;
+    }
+
+    /**
+     * Get the finest level of a file, the original only has the levels that the preview does not have
+     */
+    private static int firstLevel(Artwork artwork, boolean full) {
+        return full ? 0 : Pyramid.previewLevel(artwork.width(), artwork.height());
     }
 
     /**
      * Decode a downloaded file and save it as tiles
      * @throws IOException if the file is damaged, or not the expected image
      */
-    public void save(Artwork artwork, boolean full, byte[] file) throws IOException {
-        int width = artwork.width();
-        int height = artwork.height();
-        int level = full ? 0 : Pyramid.previewLevel(width, height);
+    public void save(Artwork artwork, boolean full, byte[] data) throws IOException {
+        if (!Hash.of(data).equals(artwork.file(full))) throw new IOException("The hash does not match");
 
-        // Check the size before decoding, a tiny file could claim to be gigantic
-        ImageCodec.Size size = ImageCodec.readSize(file);
-        if (size.width() != Pyramid.sizeAt(width, level) || size.height() != Pyramid.sizeAt(height, level)) {
+        // Check everything before decoding, a tiny file could claim to be gigantic
+        ImageFile file = ImageFile.check(data);
+        int level = firstLevel(artwork, full);
+        if (file.info().width() != Pyramid.sizeAt(artwork.width(), level) || file.info().height() != Pyramid.sizeAt(artwork.height(), level)) {
             throw new IOException("The image does not have the announced size");
         }
-        checkMemory(size.width(), size.height());
         save(artwork, full, ImageCodec.decode(file));
     }
 
@@ -76,53 +98,30 @@ public final class ImageFiles {
         int width = artwork.width();
         int height = artwork.height();
         int previewLevel = Pyramid.previewLevel(width, height);
-        int first = full ? 0 : previewLevel;
-        // The original only needs the levels that the preview does not have
         int last = full && previewLevel > 0 ? previewLevel - 1 : Pyramid.topLevel(width, height);
-        TileFile.write(path(artwork.hash(), full), pixels, width, height, first, last);
-    }
-
-    /**
-     * Check whether there is enough memory to decode an image
-     * @throws IOException if not, this is much better than crashing the game
-     */
-    public static void checkMemory(int width, int height) throws IOException {
-        Runtime runtime = Runtime.getRuntime();
-        long needed = (long) width * height * DECODE_BYTES;
-        if (free(runtime) < needed) {
-            // Most of the used memory is usually garbage
-            System.gc();
-        }
-        if (free(runtime) < needed) {
-            throw new IOException("Not enough memory for an image with " + width + "x" + height + " pixels");
-        }
-    }
-
-    private static long free(Runtime runtime) {
-        return runtime.maxMemory() - runtime.totalMemory() + runtime.freeMemory();
+        TileFile.write(path(artwork.file(full)), pixels, width, height, firstLevel(artwork, full), last);
     }
 
     public void delete(String hash) {
         try {
-            Files.deleteIfExists(path(hash, true));
-            Files.deleteIfExists(path(hash, false));
+            Files.deleteIfExists(path(hash));
         } catch (IOException e) {
             VividPaintings.LOGGER.warn("Could not delete a cached image", e);
         }
     }
 
     /**
-     * Remove the files that were not used for the longest time until the cache is small enough
+     * Remove the files that were not used for the longest time until the cache of all servers is small enough
      */
     public void trim() {
-        if (!Files.isDirectory(directory)) return;
+        if (!Files.isDirectory(root)) return;
 
         record Entry(Path path, long size, long used) {
         }
 
         try {
             List<Path> files;
-            try (Stream<Path> walk = Files.walk(directory)) {
+            try (Stream<Path> walk = Files.walk(root)) {
                 files = walk.filter(Files::isRegularFile).toList();
             }
 
@@ -143,7 +142,6 @@ public final class ImageFiles {
                     total -= entry.size;
                 } catch (IOException e) {
                     // Windows does not delete files that are in use, just go on with the next one
-                    VividPaintings.LOGGER.debug("Skipping {} as it is in use", entry.path);
                 }
             }
         } catch (IOException e) {

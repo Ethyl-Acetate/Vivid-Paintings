@@ -13,15 +13,25 @@ subprojects {
         mavenCentral()
     }
 
-    // `core` holds everything that is the same for all Minecraft versions.
-    // It is compiled directly into every jar, so there is no separate core jar
+    tasks.withType(JavaCompile).configureEach {
+        options.encoding = 'UTF-8'
+    }
+}
+
+// `core` holds everything that is the same for all Minecraft versions.
+// It is compiled directly into every jar, so there is no separate core jar
+configure(subprojects.findAll { it.name != 'core' }) {
     sourceSets.main {
         java.srcDir rootProject.file('core/src/main/java')
         resources.srcDir rootProject.file('core/src/main/resources')
     }
 
-    tasks.withType(JavaCompile).configureEach {
-        options.encoding = 'UTF-8'
+    // Here `core` could use Minecraft by accident, so it always has to compile and to pass its tests on its own first
+    tasks.named('compileJava') {
+        dependsOn ':core:classes'
+    }
+    tasks.named('check') {
+        dependsOn ':core:check'
     }
 }
 

@@ -4,6 +4,7 @@ package com.vividpaintings;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonParseException;
+import com.vividpaintings.image.ImageLimits;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -11,9 +12,6 @@ import java.nio.file.Path;
 
 public final class Config {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
-
-    // The hardest limit for the side length of an image, bigger ones do not fit into a Java array
-    private static final int MAX_SIDE = 32768;
 
     private static Config instance = new Config();
 
@@ -25,12 +23,22 @@ public final class Config {
      */
     public static final class Server {
         public int maxImageSide = 8192; // In pixels
+        public int maxMegapixels = 50; // Width times height, in millions
         public int maxFileMegabytes = 64;
         public int maxImagesPerPlayer = 1000;
+        public int maxMegabytesPerPlayer = 1024; // All images of a player together
+        public int maxMegabytesTotal = 10240; // All images on this server together
         public int uploadPermissionLevel = 0; // 0 allows everyone
         public int moderatorPermissionLevel = 2;
         public double megabytesPerSecondPerPlayer = 4;
         public double megabytesPerSecondTotal = 20;
+
+        /**
+         * Get the limits for a single image
+         */
+        public ImageLimits limits() {
+            return new ImageLimits(maxImageSide, maxMegapixels * 1_000_000, maxFileMegabytes * 1024 * 1024);
+        }
     }
 
     /**
@@ -54,8 +62,7 @@ public final class Config {
     /**
      * Load the settings, missing ones are added to the file
      */
-    public static void load() {
-        Path path = Platform.get().configDirectory().resolve(VividPaintings.MOD_ID + ".json");
+    static void load(Path path) {
         try {
             if (Files.exists(path)) {
                 Config loaded = GSON.fromJson(Files.readString(path), Config.class);
@@ -85,8 +92,11 @@ public final class Config {
         if (client == null) {
             client = new Client();
         }
-        server.maxImageSide = Math.clamp(server.maxImageSide, 16, MAX_SIDE);
+        server.maxImageSide = Math.clamp(server.maxImageSide, 16, ImageLimits.MAX_SIDE);
         server.maxFileMegabytes = Math.clamp(server.maxFileMegabytes, 1, 1024);
+        server.maxMegapixels = Math.clamp(server.maxMegapixels, 1, 1000);
+        server.maxMegabytesPerPlayer = Math.max(server.maxMegabytesPerPlayer, 1);
+        server.maxMegabytesTotal = Math.max(server.maxMegabytesTotal, 1);
         server.maxImagesPerPlayer = Math.max(server.maxImagesPerPlayer, 0);
         server.megabytesPerSecondPerPlayer = Math.max(server.megabytesPerSecondPerPlayer, 0.05);
         server.megabytesPerSecondTotal = Math.max(server.megabytesPerSecondTotal, 0.05);

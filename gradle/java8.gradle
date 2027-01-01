@@ -1,0 +1,51 @@
+// The sources use Java 21 like everywhere else, but old Minecraft versions run on Java 8.
+// So the classes are translated after compiling, and the missing parts of the Java library have to be packed into the mod.
+// Has to be applied after `sourceSets` is complete
+def launcher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+
+configurations {
+    downgrader
+}
+
+dependencies {
+    downgrader "xyz.wagyourtail.jvmdowngrader:jvmdowngrader:${jvmdowngrader_version}:all"
+}
+
+java {
+    // The game and the tools for it need Java 8, only the compiler is newer
+    toolchain.languageVersion = JavaLanguageVersion.of(8)
+}
+
+// Other plugins have compile tasks of their own, so only change the ones that belong to our sources
+def ourTasks = ['main', 'selftest'].collect { sourceSets.getByName(it).compileJavaTaskName }
+tasks.withType(JavaCompile).matching { it.name in ourTasks }.configureEach { task ->
+    options.release = 21
+    javaCompiler = javaToolchains.compilerFor { languageVersion = JavaLanguageVersion.of(21) }
+    // Translated classes must not be mixed with new ones
+    options.incremental = false
+
+    def execution = project.objects.newInstance(ExecAccess).operations
+    def output = task.destinationDirectory
+    def temporary = layout.buildDirectory.dir("downgraded/${task.name}")
+    def classpath = task.classpath
+    def downgrader = configurations.downgrader
+    inputs.files(downgrader)
+    doLast {
+        project.delete(temporary)
+        execution.javaexec {
+            executable = launcher.get().executablePath.asFile.path
+            it.classpath = downgrader
+            mainClass = 'xyz.wagyourtail.jvmdg.cli.Main'
+            args '-c', '52', 'downgrade', '-t', output.get().asFile.path, temporary.get().asFile.path, '-cp', classpath.asPath
+        }
+        project.sync {
+            from temporary
+            into output
+        }
+    }
+}
+
+interface ExecAccess {
+    @Inject
+    ExecOperations getOperations()
+}

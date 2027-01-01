@@ -8,10 +8,11 @@ version = "${version}"
 displayName = "${mod_name}"
 description = '''${mod_description}'''
 
+# Older versions contain a library with a serious security hole (Log4Shell)
 [[dependencies.${mod_id}]]
 modId = "forge"
 mandatory = true
-versionRange = "[36.2,)"
+versionRange = "[36.2.20,)"
 ordering = "NONE"
 side = "BOTH"
 

@@ -15,16 +15,9 @@ def bundled = ['com.twelvemonkeys.common:common-lang', 'com.twelvemonkeys.common
                'com.twelvemonkeys.imageio:imageio-metadata', 'com.twelvemonkeys.imageio:imageio-webp']
 
 sourceSets.selftest.java.srcDir rootProject.file('common/src/selftest/java')
-sourceSets.test.java.srcDir rootProject.file('common/src/test/java')
-
-test {
-    useJUnitPlatform()
-}
+sourceSets.selftest.resources.srcDir rootProject.file('common/src/selftest/resources')
 
 dependencies {
-    testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
-    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
-
     minecraft "com.mojang:minecraft:${minecraft_version}"
     mappings loom.layered {
         officialMojangMappings()
@@ -57,10 +50,11 @@ loom {
             runDir 'runs/server'
         }
         gametest {
-            // Starts a server without any interaction and stops it again, shows that the mod works without client classes
+            // Plays `ServerGameTest` on a server and stops it again, shows that the mod works without client classes
             server()
             configName = 'Fabric Game Test'
             runDir 'runs/gametest'
+            source sourceSets.selftest
             property 'fabric-api.gametest'
         }
         selftest {

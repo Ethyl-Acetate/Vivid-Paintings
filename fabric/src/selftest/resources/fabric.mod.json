@@ -3,9 +3,10 @@
   "id": "vividpaintings_selftest",
   "version": "1.0.0",
   "name": "Vivid Paintings Self Test",
-  "environment": "client",
+  "environment": "*",
   "entrypoints": {
-    "client": ["com.vividpaintings.selftest.fabric.SelfTestFabric"]
+    "client": ["com.vividpaintings.selftest.fabric.SelfTestFabric"],
+    "fabric-gametest": ["com.vividpaintings.selftest.ServerGameTest"]
   },
   "depends": {
     "vividpaintings": "*"

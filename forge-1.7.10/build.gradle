@@ -1,0 +1,154 @@
+import com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
+import com.gtnewhorizons.retrofuturagradle.mcp.ReobfuscatedJar
+import com.gtnewhorizons.retrofuturagradle.minecraft.RunMinecraftTask
+import com.gtnewhorizons.retrofuturagradle.util.Distribution
+import groovy.json.JsonSlurper
+
+plugins {
+    id 'com.gtnewhorizons.retrofuturagradle' version '1.4.5'
+    id 'com.gradleup.shadow' version '8.3.10'
+}
+
+def gameVersion = '1.7.10'
+
+// An automatic in-game check, only used in development and never packed into the mod
+sourceSets {
+    selftest {
+        compileClasspath += main.compileClasspath + main.output
+        runtimeClasspath += main.runtimeClasspath + main.output
+    }
+}
+
+configurations {
+    // Libraries that are packed into the mod, Forge can not load them from a jar inside of our jar
+    bundled
+    implementation.extendsFrom bundled
+}
+
+base {
+    archivesName = "${mod_id}-forge-${gameVersion}-prototype"
+}
+
+// Translates our classes for Java 8
+apply from: rootProject.file('gradle/java8.gradle')
+
+minecraft {
+    mcVersion = gameVersion
+    username = 'Developer'
+}
+
+repositories {
+    maven { url = 'https://nexus.gtnewhorizons.com/repository/public/' }
+}
+
+dependencies {
+    bundled("xyz.wagyourtail.jvmdowngrader:jvmdowngrader-java-api:${jvmdowngrader_version}:downgraded-8") { transitive = false }
+    bundled "org.joml:joml:${joml_version}"
+    bundled "com.twelvemonkeys.imageio:imageio-webp:${twelvemonkeys_version}"
+}
+
+processResources {
+    def props = [mod_id: mod_id, mod_name: mod_name, mod_description: mod_description, version: mod_version]
+    inputs.properties(props)
+    filesMatching('mcmod.info') {
+        expand props
+    }
+
+    // Textures of items have a different place in this version, and there are no models
+    exclude '**/models/**', '**/lang/*.json'
+    eachFile { it.path = it.path.replace('/textures/item/', '/textures/items/') }
+    includeEmptyDirs = false
+
+    // Translations are saved in a different format
+    def languages = rootProject.fileTree('core/src/main/resources/assets/vividpaintings/lang')
+    inputs.files(languages)
+    doLast {
+        languages.each { file ->
+            def (language, country) = file.name.replace('.json', '').split('_')
+            def target = new File(destinationDir, "assets/vividpaintings/lang/${language}_${country.toUpperCase()}.lang")
+            target.parentFile.mkdirs()
+            target.setText(new JsonSlurper().parse(file, 'UTF-8').collect { key, value ->
+                "${key.startsWith('item.') || key.startsWith('entity.') ? key + '.name' : key}=${value}"
+            }.join('\n'), 'UTF-8')
+        }
+    }
+}
+
+// Other mods might bring different versions of the same libraries
+def packLibraries = { ShadowJar task, String libraries ->
+    task.configurations = [project.configurations.bundled]
+    task.relocate 'xyz.wagyourtail.jvmdg', "${libraries}.jvmdg"
+    task.relocate 'org.joml', "${libraries}.joml"
+    task.relocate 'com.twelvemonkeys', "${libraries}.twelvemonkeys"
+
+    // We create the reader ourselves, it must not appear in the image formats of other mods
+    task.exclude 'META-INF/services/**', 'META-INF/versions/**', 'META-INF/maven/**', 'META-INF/coverage/**', 'unicode/**', 'module-info.class'
+    task.minimize {
+        // These find some of their classes by name
+        exclude(dependency('com.twelvemonkeys.*:.*'))
+    }
+}
+
+jar {
+    // Does not work without the bundled libraries
+    archiveClassifier = 'slim'
+}
+
+shadowJar {
+    archiveClassifier = 'dev'
+    packLibraries(it, 'com.vividpaintings.libraries')
+}
+
+// Translates the names of Minecraft to the ones that exist outside of the development environment
+reobfJar {
+    setInputJarFromTask(tasks.named('shadowJar'))
+}
+
+def selftestProperties = {
+    it.systemProperty 'vividpaintings.images', rootProject.file('fabric/runs/selftest/images').path
+    it.systemProperty 'vividpaintings.output', file('runs/selftest/output').path
+}
+
+// Starts the game, plays through everything and closes it again. Uses the same test images as Fabric
+tasks.register('runSelftest', RunMinecraftTask, Distribution.CLIENT).configure {
+    setup(project)
+    group = 'verification'
+    dependsOn selftestClasses, tasks.named('packagePatchedMc'), tasks.named('packageMcLauncher'), tasks.named('downloadVanillaAssets')
+    workingDir = file('runs/selftest')
+    classpath = tasks.named('runClient').get().classpath + sourceSets.selftest.output
+    mainClass = 'GradleStart'
+    extraArgs.addAll('--width', '1280', '--height', '720')
+    selftestProperties(it)
+}
+
+// The same checks with the real jar of the mod in the original game, like players use it: `runObfClient -Pselftest`
+if (project.hasProperty('selftest')) {
+    def selftestJar = tasks.register('selftestJar', ShadowJar) {
+        from sourceSets.selftest.output
+        packLibraries(it, 'com.vividpaintings.selftest.libraries')
+        archiveClassifier = 'selftest-dev'
+        destinationDirectory = layout.buildDirectory.dir('selftest')
+    }
+    def reobfSelftestJar = tasks.register('reobfSelftestJar', ReobfuscatedJar) {
+        setInputJarFromTask(selftestJar)
+        def original = tasks.named('reobfJar').get()
+        mcVersion = original.mcVersion
+        srg = original.srg
+        fieldCsv = original.fieldCsv
+        methodCsv = original.methodCsv
+        exceptorCfg = original.exceptorCfg
+        recompMcJar = original.recompMcJar
+        // Our own classes are needed too, to find out which names they inherit from Minecraft
+        referenceClasspath.from(original.referenceClasspath, sourceSets.main.output)
+        archiveClassifier = 'selftest'
+        destinationDirectory = layout.buildDirectory.dir('selftest')
+    }
+    tasks.named('prepareObfModsFolder') {
+        from reobfSelftestJar
+        // The mod has to work with the libraries inside of its jar
+        exclude { it.file in configurations.bundled.files }
+    }
+    tasks.named('runObfClient') {
+        selftestProperties(it)
+    }
+}

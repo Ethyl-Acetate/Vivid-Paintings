@@ -1,8 +1,9 @@
-// `Network.java`: Connects every packet with the code that handles it
+// `Network.java`: Connects the packets of the shared code with the network of the game
 package com.vividpaintings.network;
 
-import com.vividpaintings.VividPaintings;
-import com.vividpaintings.client.ClientNetwork;
+import com.vividpaintings.Content;
+import com.vividpaintings.client.PaintingClient;
+import com.vividpaintings.server.GameUser;
 import com.vividpaintings.server.PaintingServer;
 import net.minecraft.entity.player.ServerPlayerEntity;
 import net.minecraft.network.PacketBuffer;
@@ -14,74 +15,67 @@ import net.minecraftforge.fml.network.simple.SimpleChannel;
 
 import java.util.Optional;
 import java.util.function.BiConsumer;
-import java.util.function.Consumer;
 import java.util.function.Function;
 
+/**
+ * For Minecraft there are only two kinds of packets, one for each direction. Their content is up to `Protocol`
+ */
 public final class Network {
-    // Has to be changed together with the packets, so different versions do not connect
-    private static final String PROTOCOL = "1";
-
     private static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
-            VividPaintings.id("main"), () -> PROTOCOL, PROTOCOL::equals, PROTOCOL::equals);
+            Content.id("main"), () -> Protocol.CHANNEL, Protocol.CHANNEL::equals, Protocol.CHANNEL::equals);
 
-    // Every kind of packet has its own number
-    private static int nextId;
+    /**
+     * A packet from a client to the server
+     */
+    private record ToServer(byte[] data) {
+    }
+
+    /**
+     * A packet from the server to a client
+     */
+    private record ToClient(byte[] data) {
+    }
 
     private Network() {
     }
 
     /**
-     * Register all packets
+     * Register both kinds of packets
      */
     public static void register() {
-        toServer(Payloads.UploadStart.class, Payloads.UploadStart::read, (player, p) -> PaintingServer.of(player).uploads().start(player, p));
-        toServer(Payloads.UploadChunk.class, Payloads.UploadChunk::read, (player, p) -> PaintingServer.of(player).uploads().receive(player, p.data()));
-        toServer(Payloads.ImageRequest.class, Payloads.ImageRequest::read, (player, p) -> PaintingServer.of(player).downloads().request(player, p));
-        toServer(Payloads.DownloadAck.class, Payloads.DownloadAck::read, (player, p) -> PaintingServer.of(player).downloads().acknowledge(player, p.bytes()));
-        toServer(Payloads.GalleryRequest.class, Payloads.GalleryRequest::read, (player, p) -> PaintingServer.of(player).sendPage(player, p));
-        toServer(Payloads.GalleryEdit.class, Payloads.GalleryEdit::read, (player, p) -> PaintingServer.of(player).editGallery(player, p));
-        toServer(Payloads.EditPainting.class, Payloads.EditPainting::read, (player, p) -> PaintingServer.of(player).editPainting(player, p));
-        toServer(Payloads.AttackPainting.class, Payloads.AttackPainting::read, (player, p) -> PaintingServer.of(player).attackPainting(player, p));
-
-        // These have to stay lambdas instead of method references,
-        // as a method reference would load client classes on a dedicated server
-        toClient(Payloads.UploadProgress.class, Payloads.UploadProgress::read, p -> ClientNetwork.uploadProgress(p));
-        toClient(Payloads.UploadResult.class, Payloads.UploadResult::read, p -> ClientNetwork.uploadResult(p));
-        toClient(Payloads.ImageChunk.class, Payloads.ImageChunk::read, p -> ClientNetwork.imageChunk(p));
-        toClient(Payloads.ImageGone.class, Payloads.ImageGone::read, p -> ClientNetwork.imageGone(p));
-        toClient(Payloads.GalleryPage.class, Payloads.GalleryPage::read, p -> ClientNetwork.galleryPage(p));
-    }
-
-    private static <T extends Payload> void toServer(Class<T> type, Function<PacketBuffer, T> reader, BiConsumer<ServerPlayerEntity, T> handler) {
-        register(type, reader, NetworkDirection.PLAY_TO_SERVER, (context, payload) -> {
+        register(0, ToServer.class, ToServer::data, ToServer::new, NetworkDirection.PLAY_TO_SERVER, (context, packet) -> {
             ServerPlayerEntity player = context.getSender();
-            if (player != null) {
-                handler.accept(player, payload);
+            PaintingServer server = PaintingServer.get();
+            if (player != null && server != null) {
+                server.receive(new GameUser(player), packet.data);
             }
         });
-    }
-
-    private static <T extends Payload> void toClient(Class<T> type, Function<PacketBuffer, T> reader, Consumer<T> handler) {
-        register(type, reader, NetworkDirection.PLAY_TO_CLIENT, (context, payload) -> handler.accept(payload));
+        register(1, ToClient.class, ToClient::data, ToClient::new, NetworkDirection.PLAY_TO_CLIENT, (context, packet) -> PaintingClient.receive(packet.data));
     }
 
     /**
      * A helper function to register a packet, Forge receives it on a network thread, so the handler is moved to the main thread
      */
-    private static <T extends Payload> void register(Class<T> type, Function<PacketBuffer, T> reader, NetworkDirection direction,
-                                                     BiConsumer<NetworkEvent.Context, T> handler) {
-        CHANNEL.registerMessage(nextId++, type, Payload::write, reader, (payload, supplier) -> {
+    private static <T> void register(int id, Class<T> type, Function<T, byte[]> getter, Function<byte[], T> constructor, NetworkDirection direction,
+                                     BiConsumer<NetworkEvent.Context, T> handler) {
+        BiConsumer<T, PacketBuffer> writer = (packet, buffer) -> buffer.writeBytes(getter.apply(packet));
+        CHANNEL.registerMessage(id, type, writer, buffer -> {
+            // Minecraft already limits the size
+            byte[] data = new byte[buffer.readableBytes()];
+            buffer.readBytes(data);
+            return constructor.apply(data);
+        }, (packet, supplier) -> {
             NetworkEvent.Context context = supplier.get();
-            context.enqueueWork(() -> handler.accept(context, payload));
+            context.enqueueWork(() -> handler.accept(context, packet));
             context.setPacketHandled(true);
         }, Optional.of(direction));
     }
 
-    public static void sendToPlayer(ServerPlayerEntity player, Payload payload) {
-        CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), payload);
+    public static void sendToPlayer(ServerPlayerEntity player, byte[] data) {
+        CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), new ToClient(data));
     }
 
-    public static void sendToServer(Payload payload) {
-        CHANNEL.sendToServer(payload);
+    public static void sendToServer(byte[] data) {
+        CHANNEL.sendToServer(new ToServer(data));
     }
 }

@@ -1,21 +1,18 @@
 // `ClientImages.java`: Manages all images in use, gets them from the disk cache or from the server
 package com.vividpaintings.client.tile;
 
-import com.mojang.blaze3d.systems.RenderSystem;
-import com.vividpaintings.Artwork;
 import com.vividpaintings.VividPaintings;
-import com.vividpaintings.Platform;
+import com.vividpaintings.client.PaintingClient;
+import com.vividpaintings.image.ImageLimits;
+import com.vividpaintings.image.Pyramid;
 import com.vividpaintings.image.TileFile;
-import com.vividpaintings.network.Payloads;
-import net.minecraft.client.Minecraft;
+import com.vividpaintings.network.Packets;
+import com.vividpaintings.painting.Artwork;
 
 import java.io.IOException;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -36,17 +33,18 @@ public final class ClientImages {
     private static final int CLEANUP_INTERVAL = 300;
 
     // Received bytes are confirmed in steps of this size
-    private static final int ACK_STEP = Payloads.WINDOW / 8;
+    private static final int ACK_STEP = Packets.WINDOW / 8;
 
-    // The largest file we accept
-    private static final int MAX_DOWNLOAD = 1024 * 1024 * 1024;
+    // How long to wait before asking again for an image the server did not want to give us, in milliseconds.
+    // It could have thought for a moment that we are too far away to see it
+    private static final long RETRY_DELAY = 30_000;
 
     private static ClientImages instance;
 
-    private final Map<String, ClientImage> images = new HashMap<>();
-    private final Map<String, Download> downloads = new HashMap<>();
+    private final Map<Artwork, ClientImage> images = new HashMap<>();
+    private final Map<String, Download> downloads = new HashMap<>(); // The key is the hash of the file
     private final TileCache tiles = new TileCache();
-    private final ImageFiles files = new ImageFiles(Minecraft.getInstance().gameDirectory.toPath().resolve(VividPaintings.MOD_ID + "_cache"));
+    private ImageFiles files; // The cache for the current server, null if nothing was needed yet
 
     // Decoding a big image needs a lot of memory, so only do one at a time.
     // The priority is only slightly lower, as Windows almost stops threads with the lowest one
@@ -54,7 +52,7 @@ public final class ClientImages {
             Thread.ofPlatform().daemon().priority(Thread.NORM_PRIORITY - 1).name("Vivid Paintings images").factory());
 
     // Images from this computer that are not on the server yet, so there is no need to ask for them
-    private final Set<String> local = new HashSet<>();
+    private final Set<Artwork> local = new HashSet<>();
 
     private long frame = 1;
     private boolean frameScheduled;
@@ -76,7 +74,6 @@ public final class ClientImages {
     }
 
     private ClientImages() {
-        worker.execute(files::trim);
     }
 
     public static ClientImages get() {
@@ -90,7 +87,15 @@ public final class ClientImages {
         return tiles;
     }
 
+    /**
+     * Get the disk cache for the current server
+     */
     public ImageFiles files() {
+        if (files == null) {
+            files = new ImageFiles(PaintingClient.platform().gameDirectory().resolve(VividPaintings.MOD_ID + "_cache"),
+                    PaintingClient.platform().serverAddress());
+            worker.execute(files::trim);
+        }
         return files;
     }
 
@@ -110,9 +115,9 @@ public final class ClientImages {
      */
     public ClientImage use(Artwork artwork) {
         scheduleEndOfFrame();
-        ClientImage image = images.computeIfAbsent(artwork.hash(), hash -> {
-            ClientImage created = new ClientImage(artwork);
-            created.checked = local.contains(hash);
+        ClientImage image = images.computeIfAbsent(artwork, key -> {
+            ClientImage created = new ClientImage(key);
+            created.checked = local.contains(key);
             return created;
         });
         image.lastUsed = frame;
@@ -129,13 +134,12 @@ public final class ClientImages {
 
     /**
      * Helper to run our code after the current frame
-     * <br>Minecraft runs recorded render calls when a frame is finished, this way we need no event of the mod loader
      */
     private void scheduleEndOfFrame() {
         if (frameScheduled) return;
 
         frameScheduled = true;
-        RenderSystem.recordRenderCall(() -> {
+        PaintingClient.platform().afterFrame(() -> {
             frameScheduled = false;
             endFrame();
         });
@@ -157,6 +161,12 @@ public final class ClientImages {
     private void loadPreviews() {
         for (ClientImage image : images.values()) {
             if (image.lastUsed != frame) continue;
+
+            if (image.retryAt < System.currentTimeMillis()) {
+                image.retryAt = Long.MAX_VALUE;
+                image.previewState = ClientImage.State.NONE;
+                image.originalState = ClientImage.State.NONE;
+            }
 
             // Small images have no preview
             boolean full = !image.artwork.hasPreview();
@@ -203,36 +213,34 @@ public final class ClientImages {
      * A helper function to open an image from the disk, or to download it if it is not there
      */
     private void load(ClientImage image, boolean full) {
+        String hash = image.artwork.file(full);
+        // Another image with the same file is already loading it, then it will be on the disk soon
+        if (downloads.containsKey(hash)) return;
+
         setState(image, full, ClientImage.State.LOADING);
         // Reserve a place, so the limit also counts files that are still being looked for
         Download download = new Download(image, full);
-        downloads.put(key(image.artwork.hash(), full), download);
+        downloads.put(hash, download);
 
+        ImageFiles cache = files();
         worker.execute(() -> {
-            TileFile file = files.open(image.artwork, full);
-            Minecraft.getInstance().execute(() -> {
+            TileFile file = cache.open(image.artwork, full);
+            PaintingClient.platform().execute(() -> {
                 if (image.closed) {
                     closeFile(file);
                     return;
                 }
                 if (file != null) {
-                    downloads.remove(key(image.artwork.hash(), full), download);
+                    downloads.remove(hash, download);
                     ready(image, full, file);
-                    // The image could have been deleted since it was cached
-                    if (!image.checked) {
-                        image.checked = true;
-                        Platform.get().sendToServer(new Payloads.ImageRequest(image.artwork.hash(), full, true));
-                    }
-                } else {
+                }
+                // The image could have been deleted since it was cached
+                if (file == null || !image.checked) {
                     image.checked = true;
-                    Platform.get().sendToServer(new Payloads.ImageRequest(image.artwork.hash(), full, false));
+                    PaintingClient.send(new Packets.FileRequest(hash, file != null));
                 }
             });
         });
-    }
-
-    private static String key(String hash, boolean full) {
-        return full ? hash + "+" : hash;
     }
 
     private static void ready(ClientImage image, boolean full, TileFile file) {
@@ -247,22 +255,23 @@ public final class ClientImages {
     /**
      * Handle a part of a file from the server
      */
-    public void receive(Payloads.ImageChunk chunk) {
+    public void receive(Packets.FileChunk chunk) {
         // 1. Confirm it, also if we do not need it anymore, otherwise the server would stop sending
         unconfirmed += chunk.data().length;
         boolean last = chunk.offset() + chunk.data().length >= chunk.total();
         if (unconfirmed >= ACK_STEP || last) {
-            Platform.get().sendToServer(new Payloads.DownloadAck(unconfirmed));
+            PaintingClient.send(new Packets.DownloadAck(unconfirmed));
             unconfirmed = 0;
         }
 
         // 2. Find the download
-        String key = key(chunk.hash(), chunk.full());
-        Download download = downloads.get(key);
+        Download download = downloads.get(chunk.file());
         if (download == null) return;
 
-        if (download.data == null && chunk.offset() == 0 && chunk.total() > 0 && chunk.total() <= MAX_DOWNLOAD) {
-            download.data = new byte[chunk.total()];
+        if (download.data == null && chunk.offset() == 0 && !prepare(download, chunk.total())) {
+            downloads.remove(chunk.file());
+            setState(download.image, download.full, ClientImage.State.MISSING);
+            return;
         }
         // This belongs to an earlier download that was cancelled
         if (download.data == null || chunk.offset() != download.received || chunk.data().length > download.data.length - download.received) return;
@@ -271,8 +280,29 @@ public final class ClientImages {
         System.arraycopy(chunk.data(), 0, download.data, download.received, chunk.data().length);
         download.received += chunk.data().length;
         if (download.received == download.data.length) {
-            downloads.remove(key);
+            downloads.remove(chunk.file());
             process(download);
+        }
+    }
+
+    /**
+     * A helper function to reserve memory for a file
+     * @param size The size that was announced by the server
+     * @return     false if it is too large
+     */
+    private static boolean prepare(Download download, int size) {
+        Artwork artwork = download.image.artwork;
+        int level = download.full ? 0 : Pyramid.previewLevel(artwork.width(), artwork.height());
+        try {
+            if (size < 1 || size > ImageLimits.maxFileSize(Pyramid.sizeAt(artwork.width(), level), Pyramid.sizeAt(artwork.height(), level))) {
+                throw new IOException("The file is too large");
+            }
+            ImageLimits.checkMemory(size);
+            download.data = new byte[size];
+            return true;
+        } catch (IOException e) {
+            VividPaintings.LOGGER.error("Could not load image {}: {}", artwork.hash(), e.getMessage());
+            return false;
         }
     }
 
@@ -281,18 +311,15 @@ public final class ClientImages {
      */
     private void process(Download download) {
         ClientImage image = download.image;
+        ImageFiles cache = files();
         worker.execute(() -> {
             if (image.closed) return;
 
             TileFile file = null;
             try {
-                // The hash belongs to the original, so previews can not be checked
-                if (download.full && !hash(download.data).equals(image.artwork.hash())) {
-                    throw new IOException("The hash does not match");
-                }
-                files.save(image.artwork, download.full, download.data);
-                file = files.open(image.artwork, download.full);
-                files.trim();
+                cache.save(image.artwork, download.full, download.data);
+                file = cache.open(image.artwork, download.full);
+                cache.trim();
             } catch (IOException e) {
                 VividPaintings.LOGGER.error("Could not load image {}: {}", image.artwork.hash(), e.getMessage());
             } catch (OutOfMemoryError e) {
@@ -301,7 +328,7 @@ public final class ClientImages {
             }
 
             TileFile result = file;
-            Minecraft.getInstance().execute(() -> {
+            PaintingClient.platform().execute(() -> {
                 if (image.closed) {
                     closeFile(result);
                 } else if (result != null) {
@@ -314,50 +341,38 @@ public final class ClientImages {
     }
 
     /**
-     * Calculate the hash of a file
+     * Handle that a file was deleted on the server, or that we are not allowed to see it
      */
-    public static String hash(byte[] data) {
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
-        } catch (NoSuchAlgorithmException e) {
-            // Normally this line is unreachable, every Java version has SHA-256
-            throw new IllegalStateException(e);
-        }
-    }
+    public void gone(String file) {
+        downloads.remove(file);
+        local.removeIf(artwork -> artwork.uses(file));
+        for (ClientImage image : List.copyOf(images.values())) {
+            if (!image.artwork.uses(file)) continue;
 
-    /**
-     * Handle that an image was deleted on the server
-     */
-    public void gone(String hash) {
-        downloads.remove(key(hash, false));
-        downloads.remove(key(hash, true));
-
-        local.remove(hash);
-        ClientImage image = images.get(hash);
-        if (image != null) {
             close(image);
+            downloads.values().removeIf(download -> download.image == image);
             // Remember it, so it is not requested again in each frame
             ClientImage missing = new ClientImage(image.artwork);
             missing.previewState = ClientImage.State.MISSING;
             missing.originalState = ClientImage.State.MISSING;
             missing.lastUsed = frame;
-            images.put(hash, missing);
+            missing.retryAt = System.currentTimeMillis() + RETRY_DELAY;
+            images.put(image.artwork, missing);
         }
-        if (Artwork.isHash(hash)) {
-            worker.execute(() -> files.delete(hash));
-        }
+        ImageFiles cache = files();
+        worker.execute(() -> cache.delete(file));
     }
 
     /**
      * Tell that an image was just prepared on this computer and is in the disk cache now
      */
-    public void addLocal(String hash) {
-        local.add(hash);
+    public void addLocal(Artwork artwork) {
+        local.add(artwork);
         // It might have been deleted before
-        ClientImage image = images.get(hash);
+        ClientImage image = images.get(artwork);
         if (image != null && image.isMissing()) {
             close(image);
-            images.remove(hash);
+            images.remove(artwork);
         }
     }
 
@@ -374,7 +389,7 @@ public final class ClientImages {
         }
         for (ClientImage image : unused) {
             close(image);
-            images.remove(image.artwork.hash());
+            images.remove(image.artwork);
         }
     }
 
@@ -405,5 +420,7 @@ public final class ClientImages {
         local.clear();
         tiles.clear();
         unconfirmed = 0;
+        // The next server has its own cache
+        files = null;
     }
 }

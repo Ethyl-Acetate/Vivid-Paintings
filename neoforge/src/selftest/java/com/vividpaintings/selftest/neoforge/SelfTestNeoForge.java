@@ -8,6 +8,7 @@ import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 
 @Mod(value = "vividpaintings_selftest", dist = Dist.CLIENT)
 public final class SelfTestNeoForge {
@@ -23,6 +24,7 @@ public final class SelfTestNeoForge {
                     test.onFrame();
                 }
             });
+            NeoForge.EVENT_BUS.addListener(PlayerInteractEvent.EntityInteract.class, interact -> interact.setCanceled(SelfTest.claimed));
             test.start();
         }));
     }

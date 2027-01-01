@@ -1,8 +1,9 @@
 // `VividPaintingsForgeClient.java`: Entry point for Forge that is only used by clients
 package com.vividpaintings.forge;
 
-import com.vividpaintings.VividPaintings;
-import com.vividpaintings.client.ClientNetwork;
+import com.vividpaintings.Content;
+import com.vividpaintings.client.GameClient;
+import com.vividpaintings.client.PaintingClient;
 import com.vividpaintings.client.render.PaintingRenderer;
 import net.minecraftforge.client.event.ClientPlayerNetworkEvent;
 import net.minecraftforge.common.MinecraftForge;
@@ -19,6 +20,7 @@ public final class VividPaintingsForgeClient {
      * Register everything that only exists on clients
      */
     public static void register() {
+        PaintingClient.start(new GameClient());
         FMLJavaModLoadingContext.get().getModEventBus().register(Setup.class);
         MinecraftForge.EVENT_BUS.register(Events.class);
     }
@@ -29,7 +31,7 @@ public final class VividPaintingsForgeClient {
     public static final class Setup {
         @SubscribeEvent
         public static void setup(FMLClientSetupEvent event) {
-            RenderingRegistry.registerEntityRenderingHandler(VividPaintings.PAINTING_ENTITY, PaintingRenderer::new);
+            RenderingRegistry.registerEntityRenderingHandler(Content.PAINTING_ENTITY, PaintingRenderer::new);
         }
     }
 
@@ -39,7 +41,7 @@ public final class VividPaintingsForgeClient {
     public static final class Events {
         @SubscribeEvent
         public static void disconnected(ClientPlayerNetworkEvent.LoggedOutEvent event) {
-            ClientNetwork.disconnected();
+            PaintingClient.disconnected();
         }
     }
 }

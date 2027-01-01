@@ -10,6 +10,7 @@ def bundled = ['com.twelvemonkeys.common:common-lang', 'com.twelvemonkeys.common
 sourceSets {
     selftest {
         java.srcDir rootProject.file('common/src/selftest/java')
+        resources.srcDir rootProject.file('common/src/selftest/resources')
         compileClasspath += main.compileClasspath + main.output
         runtimeClasspath += main.runtimeClasspath + main.output
     }
@@ -45,10 +46,11 @@ neoForge {
             loadedMods = [mods.vividpaintings]
         }
         gameTestServer {
-            // Starts a server without any interaction and stops it again, shows that the mod works without client classes
+            // Plays `ServerGameTest` on a server and stops it again, shows that the mod works without client classes
             type = 'gameTestServer'
             gameDirectory = file('runs/gametest')
-            loadedMods = [mods.vividpaintings]
+            sourceSet = sourceSets.selftest
+            loadedMods = [mods.vividpaintings, mods.vividpaintings_selftest]
         }
         selftest {
             client()

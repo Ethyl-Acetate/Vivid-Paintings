@@ -1,8 +1,8 @@
-// `ImageStore.java`: The image files of a world, each file is named after its hash
+// `ImageStore.java`: The image files of a world, each file is named after its own hash
 package com.vividpaintings.server;
 
-import com.vividpaintings.Artwork;
 import com.vividpaintings.VividPaintings;
+import com.vividpaintings.image.Hash;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -19,6 +20,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
 public final class ImageStore implements AutoCloseable {
+    // Previews were named like this in the first versions of this mod
+    private static final String OLD_PREVIEW = ".preview";
+
     private final Path directory;
     private final Path temporary;
 
@@ -34,13 +38,7 @@ public final class ImageStore implements AutoCloseable {
         this.temporary = directory.resolve("uploading");
         disk.execute(() -> {
             try {
-                if (!Files.isDirectory(temporary)) return;
-
-                List<Path> leftovers;
-                try (Stream<Path> files = Files.list(temporary)) {
-                    leftovers = files.toList();
-                }
-                for (Path file : leftovers) {
+                for (Path file : list(temporary)) {
                     Files.deleteIfExists(file);
                 }
             } catch (IOException e) {
@@ -54,15 +52,14 @@ public final class ImageStore implements AutoCloseable {
     }
 
     /**
-     * Get the path of an image
-     * @param full Whether to get the original instead of the preview
+     * Get the path of a file
      */
-    public Path path(String hash, boolean full) {
+    public Path path(String hash) {
         // A hash comes from players, so never build a path from something else
-        if (!Artwork.isHash(hash)) throw new IllegalArgumentException("Not a hash");
+        if (!Hash.isValid(hash)) throw new IllegalArgumentException("The text is not a hash.");
 
         // Spread the files over 256 folders
-        return directory.resolve(hash.substring(0, 2)).resolve(full ? hash : hash + ".preview");
+        return directory.resolve(hash.substring(0, 2)).resolve(hash);
     }
 
     public Path createTemporary() throws IOException {
@@ -73,8 +70,8 @@ public final class ImageStore implements AutoCloseable {
     /**
      * Move a finished file to its final place, must be called on the disk thread
      */
-    public void commit(Path file, String hash, boolean full) throws IOException {
-        Path target = path(hash, full);
+    public void commit(Path file, String hash) throws IOException {
+        Path target = path(hash);
         Files.createDirectories(target.getParent());
         Files.move(file, target, StandardCopyOption.REPLACE_EXISTING);
     }
@@ -82,8 +79,7 @@ public final class ImageStore implements AutoCloseable {
     public void delete(String hash) {
         disk.execute(() -> {
             try {
-                Files.deleteIfExists(path(hash, true));
-                Files.deleteIfExists(path(hash, false));
+                Files.deleteIfExists(path(hash));
             } catch (IOException e) {
                 VividPaintings.LOGGER.warn("Could not delete image {}", hash, e);
             }
@@ -91,28 +87,53 @@ public final class ImageStore implements AutoCloseable {
     }
 
     /**
-     * Find out how large a file is
-     * @return the size in bytes, -1 if it does not exist
+     * Delete all images that are not needed anymore
+     * <br>Normally there are none, but the server could have crashed at a bad moment
+     * @param needed The hashes of all files that must be kept
      */
-    public CompletableFuture<Long> size(String hash, boolean full) {
-        return CompletableFuture.supplyAsync(() -> {
+    public void deleteUnused(Set<String> needed) {
+        disk.execute(() -> {
             try {
-                Path path = path(hash, full);
-                return Files.exists(path) ? Files.size(path) : -1L;
+                int count = 0;
+                for (Path folder : list(directory)) {
+                    if (folder.getFileName().toString().length() != 2) continue;
+                    for (Path file : list(folder)) {
+                        // Never touch files that are not ours
+                        String name = file.getFileName().toString();
+                        String hash = name.endsWith(OLD_PREVIEW) ? name.substring(0, name.length() - OLD_PREVIEW.length()) : name;
+                        if (Hash.isValid(hash) && !needed.contains(name)) {
+                            Files.deleteIfExists(file);
+                            count++;
+                        }
+                    }
+                }
+                if (count > 0) {
+                    VividPaintings.LOGGER.info("Deleted {} images that were not used anymore", count);
+                }
             } catch (IOException e) {
-                VividPaintings.LOGGER.error("Could not access image {}", hash, e);
-                return -1L;
+                VividPaintings.LOGGER.warn("Could not delete unused images", e);
             }
-        }, disk);
+        });
+    }
+
+    /**
+     * Helper to list the content of a folder, which is empty if the folder does not exist
+     */
+    private static List<Path> list(Path folder) throws IOException {
+        if (!Files.isDirectory(folder)) return List.of();
+
+        try (Stream<Path> files = Files.list(folder)) {
+            return files.toList();
+        }
     }
 
     /**
      * Read a part of a file
      * @return the data, null if it could not be read
      */
-    public CompletableFuture<byte[]> read(String hash, boolean full, long position, int length) {
+    public CompletableFuture<byte[]> read(String hash, long position, int length) {
         return CompletableFuture.supplyAsync(() -> {
-            try (FileChannel channel = FileChannel.open(path(hash, full), StandardOpenOption.READ)) {
+            try (FileChannel channel = FileChannel.open(path(hash), StandardOpenOption.READ)) {
                 ByteBuffer buffer = ByteBuffer.allocate(length);
                 while (buffer.hasRemaining()) {
                     if (channel.read(buffer, position + buffer.position()) < 0) return null;
@@ -130,7 +151,7 @@ public final class ImageStore implements AutoCloseable {
         disk.shutdown();
         try {
             // Give running deletions and writes a moment to finish
-            if (!disk.awaitTermination(5, TimeUnit.SECONDS)) {
+            if (!disk.awaitTermination(10, TimeUnit.SECONDS)) {
                 VividPaintings.LOGGER.warn("The disk thread did not finish in time");
             }
         } catch (InterruptedException e) {

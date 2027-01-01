@@ -28,6 +28,9 @@ public final class TileFile implements Closeable {
     // Offset and length of one tile
     private static final int ENTRY_SIZE = Long.BYTES + Integer.BYTES;
 
+    // Space for a compressed tile, data that can not be compressed gets a little bigger
+    private static final int MAX_COMPRESSED = Pyramid.PADDED * Pyramid.PADDED * 5 + 64;
+
     private final FileChannel channel;
     private final int width;
     private final int height;
@@ -118,8 +121,7 @@ public final class TileFile implements Closeable {
         try {
             deflater.setInput(pixels);
             deflater.finish();
-            // Data that can not be compressed gets a little bigger
-            byte[] compressed = new byte[pixels.length + pixels.length / 4 + 64];
+            byte[] compressed = new byte[MAX_COMPRESSED];
             return Arrays.copyOf(compressed, deflater.deflate(compressed));
         } finally {
             deflater.end();
@@ -140,7 +142,7 @@ public final class TileFile implements Closeable {
             int height = header.getInt();
             int firstLevel = header.getInt();
             int lastLevel = header.getInt();
-            if (width < 1 || height < 1 || firstLevel < 0 || lastLevel < firstLevel || lastLevel > 30) {
+            if (width < 1 || height < 1 || width > ImageLimits.MAX_SIDE || height > ImageLimits.MAX_SIDE || firstLevel < 0 || lastLevel < firstLevel || lastLevel > 30) {
                 throw new IOException("Damaged tile file: " + path);
             }
 
@@ -151,12 +153,20 @@ public final class TileFile implements Closeable {
             for (int i = 0; i < count; i++) {
                 offsets[i] = table.getLong();
                 lengths[i] = table.getInt();
+                if (lengths[i] < 0 || lengths[i] > MAX_COMPRESSED) throw new IOException("Damaged tile file: " + path);
             }
             return new TileFile(channel, width, height, firstLevel, lastLevel, offsets, lengths);
         } catch (IOException | RuntimeException e) {
             channel.close();
             throw e instanceof IOException io ? io : new IOException("Damaged tile file: " + path, e);
         }
+    }
+
+    /**
+     * Check whether the file belongs to an image with this size
+     */
+    public boolean matches(int expectedWidth, int expectedHeight) {
+        return width == expectedWidth && height == expectedHeight;
     }
 
     public int firstLevel() {

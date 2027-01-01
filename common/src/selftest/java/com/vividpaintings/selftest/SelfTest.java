@@ -2,17 +2,23 @@
 package com.vividpaintings.selftest;
 
 import com.mojang.authlib.GameProfile;
-import com.vividpaintings.Artwork;
-import com.vividpaintings.GalleryEntry;
-import com.vividpaintings.client.ClientNetwork;
+import com.vividpaintings.client.PaintingClient;
 import com.vividpaintings.client.Uploader;
-import com.vividpaintings.client.gui.UploadScreen;
+import com.vividpaintings.client.gui.Text;
+import com.vividpaintings.client.gui.UploadMenu;
 import com.vividpaintings.client.tile.ClientImages;
 import com.vividpaintings.client.tile.TileCache;
 import com.vividpaintings.entity.PaintingEntity;
-import com.vividpaintings.entity.PaintingStyle;
-import com.vividpaintings.network.Payloads;
-import com.vividpaintings.server.Gallery;
+import com.vividpaintings.image.ImageLimits;
+import com.vividpaintings.network.Packet;
+import com.vividpaintings.network.Packets;
+import com.vividpaintings.network.Protocol;
+import com.vividpaintings.painting.Artwork;
+import com.vividpaintings.painting.GalleryEntry;
+import com.vividpaintings.painting.PaintingShape;
+import com.vividpaintings.painting.PaintingStyle;
+import com.vividpaintings.server.GameServer;
+import com.vividpaintings.server.GameUser;
 import com.vividpaintings.server.PaintingServer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
@@ -34,6 +40,7 @@ import net.minecraft.world.level.WorldDataConfiguration;
 import net.minecraft.world.level.levelgen.WorldOptions;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -43,6 +50,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
@@ -56,8 +64,14 @@ public final class SelfTest {
     // The name of the world
     private static final String WORLD = "selftest";
 
+    // The same as the default configuration
+    private static final ImageLimits LIMITS = new ImageLimits(8192, 50_000_000, 64 * 1024 * 1024);
+
     // The height of the ground in a flat world
     private static final int GROUND = -60;
+
+    // While this is set, a listener of the mod loader forbids to interact with entities, like a mod that protects land
+    public static volatile boolean claimed;
 
     private final Minecraft client = Minecraft.getInstance();
     private final Path images = Path.of(System.getProperty("vividpaintings.images"));
@@ -106,7 +120,7 @@ public final class SelfTest {
         PaintingEntity first = place(new BlockPos(0, GROUND + 8, 0));
         look(first.position().add(0, 0, 4), 180);
         onClient(() -> {
-            ClientNetwork.openGallery(clientPainting(first));
+            PaintingClient.openMenu(clientPainting(first));
             return null;
         });
         pause(1000);
@@ -115,7 +129,7 @@ public final class SelfTest {
         screenshot("gui_upload_empty");
         String pattern = images.resolve("pattern.png").toString();
         onClient(() -> {
-            ((UploadScreen) client.screen).load(pattern);
+            ((UploadMenu) PaintingClient.platform().menu()).load(pattern);
             return null;
         });
         long start = System.nanoTime();
@@ -125,7 +139,7 @@ public final class SelfTest {
         screenshot("gui_upload_loaded");
         start = System.nanoTime();
         press("vividpaintings.gui.upload");
-        waitUntil("upload finished", () -> !clientPainting(first).getArtwork().isBlank());
+        waitUntil("upload finished", () -> !clientPainting(first).state().artwork().isBlank());
         LOGGER.info("RESULT upload: {} ms", (System.nanoTime() - start) / 1000000);
         pause(1500);
         screenshot("gui_style");
@@ -133,33 +147,68 @@ public final class SelfTest {
 
         // 2. Compare single pixels with the original file, up close and from far away
         onServer(() -> {
-            first.setStyle(new PaintingStyle(16, 9, "", true, false));
+            first.setState(first.state().withStyle(style(16, 9, "", true, false)));
             return null;
         });
         for (double distance : new double[]{0.4, 1.2, 6, 14}) {
             look(first.position().add(1.37, 0.61, distance), 180);
             settle();
             Vec3 camera = client.gameRenderer.getMainCamera().getPosition();
-            LOGGER.info("PIXELS {} {} {} {}", distance, camera.x - first.getX(), camera.y - first.getY(), camera.z - first.getZ() - PaintingEntity.THICKNESS / 2);
+            LOGGER.info("PIXELS {} {} {} {}", distance, camera.x - first.getX(), camera.y - first.getY(), camera.z - first.getZ() - PaintingShape.THICKNESS / 2);
             screenshot("pixels_" + distance);
         }
 
-        // 3. Other formats and styles
+        // 3. Big paintings have to be usable everywhere, also far away from their center
+        // Known problem: Minecraft only searches for entities whose center is in a nearby section of the world,
+        // so two corners can not be clicked yet
+        PaintingStyle big = first.state().style();
+        for (int side : new int[]{-1, 1}) {
+            for (int end : new int[]{-1, 1}) {
+                Vec3 corner = first.position().add(side * (big.width() / 2.0 - 0.3), end * (big.height() / 2.0 - 0.3), 0);
+                look(corner.add(0, 0, 3), 180);
+                boolean hit = onClient(() -> client.hitResult instanceof EntityHitResult result && result.getEntity() == clientPainting(first));
+                LOGGER.info("RESULT corner {} {} can be clicked: {}", side, end, hit ? "correct" : "WRONG");
+            }
+        }
+
+        // 4. On the floor and the ceiling
+        Artwork lying = upload("photo_01.jpg").artwork();
+        List<PaintingEntity> flat = new ArrayList<>();
+        onServer(() -> {
+            fillCeiling("minecraft:stone_bricks");
+            ServerLevel level = client.getSingleplayerServer().overworld();
+            flat.add(new PaintingEntity(level, new BlockPos(0, GROUND, 3), Direction.UP, Direction.NORTH));
+            flat.add(new PaintingEntity(level, new BlockPos(0, GROUND + 5, 3), Direction.DOWN, Direction.NORTH));
+            for (PaintingEntity painting : flat) {
+                painting.setState(painting.state().withArtwork(lying).withStyle(style(7, 4, PaintingStyle.FRAMES.get(0), false, false)));
+                if (!painting.survives() || !level.addFreshEntity(painting)) throw new IllegalStateException("Can not place it flat");
+            }
+            return null;
+        });
+        look(new Vec3(0.5, GROUND + 3, 9), 180);
+        settle();
+        screenshot("floor_ceiling");
+        onServer(() -> {
+            flat.forEach(PaintingEntity::discard);
+            fillCeiling("minecraft:air");
+            return null;
+        });
+
+        // 5. Other formats and styles
         onServer(() -> {
             first.discard();
             return null;
         });
         String[] files = {"alpha.png", "lossless.webp", "rotated.jpg", "photo_00.jpg"};
-        PaintingStyle[] styles = {new PaintingStyle(3, 3, "", false, true), new PaintingStyle(3, 3, PaintingStyle.FRAMES.get(0), false, false),
-                new PaintingStyle(3, 3, PaintingStyle.FRAMES.get(5), false, false), new PaintingStyle(3, 3, PaintingStyle.FRAMES.get(9), true, false)};
+        PaintingStyle[] styles = {style(3, 3, "", false, true), style(3, 3, PaintingStyle.FRAMES.get(0), false, false),
+                style(3, 3, PaintingStyle.FRAMES.get(5), false, false), style(3, 3, PaintingStyle.FRAMES.get(9), true, false)};
         List<PaintingEntity> others = new ArrayList<>();
         for (int i = 0; i < files.length; i++) {
             Artwork artwork = upload(files[i]).artwork();
             PaintingEntity painting = place(new BlockPos(-6 + i * 4, GROUND + 8, 0));
             PaintingStyle style = styles[i];
             onServer(() -> {
-                painting.setArtwork(artwork);
-                painting.setStyle(style);
+                painting.setState(painting.state().withArtwork(artwork).withStyle(style));
                 return null;
             });
             others.add(painting);
@@ -175,7 +224,7 @@ public final class SelfTest {
             return null;
         });
 
-        // 4. Many big pictures at once
+        // 6. Many big pictures at once
         look(new Vec3(0, GROUND + 11, 20), 180);
         settle();
         measure("empty wall");
@@ -192,8 +241,8 @@ public final class SelfTest {
         onServer(() -> {
             for (int i = 0; i < 50; i++) {
                 int[] blocks = PaintingStyle.fitBlocks(3840, 2160, 4);
-                wall.get(i).setArtwork(photos.get(i));
-                wall.get(i).setStyle(new PaintingStyle(blocks[0], blocks[1], PaintingStyle.FRAMES.get(i % 8), false, false));
+                wall.get(i).setState(wall.get(i).state().withArtwork(photos.get(i))
+                        .withStyle(style(blocks[0], blocks[1], PaintingStyle.FRAMES.get(i % 8), false, false)));
             }
             return null;
         });
@@ -201,7 +250,7 @@ public final class SelfTest {
         measure("50 pictures");
         screenshot("wall");
 
-        // 5. Fly towards the wall and along it, everything has to load on the way
+        // 7. Fly towards the wall and along it, everything has to load on the way
         synchronized (frames) {
             frames.clear();
         }
@@ -220,16 +269,16 @@ public final class SelfTest {
         measure("close to one picture");
         screenshot("close");
 
-        // 6. The gallery with content
+        // 8. The gallery with content
         onClient(() -> {
-            ClientNetwork.openGallery(clientPainting(wall.get(4)));
+            PaintingClient.openMenu(clientPainting(wall.get(4)));
             return null;
         });
         pause(3000);
         screenshot("gui_gallery");
         closeScreen();
 
-        // 7. Leave and join again, everything has to be there again
+        // 9. Leave and join again, everything has to be there again
         onClient(() -> {
             client.level.disconnect();
             client.disconnect(new GenericMessageScreen(Component.literal("Leaving")));
@@ -275,20 +324,57 @@ public final class SelfTest {
         });
         look(new Vec3(0, GROUND + 11, 20), 180);
 
-        // 8. Delete a picture, its painting has to become blank everywhere
-        String hash = photos.get(24).hash();
+        // 10. Delete a picture, its painting has to become blank everywhere
+        List<String> hashes = photos.get(24).files();
         onServer(() -> {
-            MinecraftServer server = client.getSingleplayerServer();
-            GalleryEntry entry = Gallery.of(server).search(client.player.getUUID(), true, false, "photo_24").getFirst();
-            PaintingServer.of(server).editGallery(server.getPlayerList().getPlayers().getFirst(),
-                    new Payloads.GalleryEdit(entry.id(), Payloads.GalleryEdit.Action.DELETE));
+            GalleryEntry entry = PaintingServer.get().gallery().search(client.player.getUUID(), true, false, "photo_24").get(0);
+            receive(new Packets.GalleryEdit(entry.id(), Packets.GalleryEdit.Action.DELETE));
             return null;
         });
         pause(1500);
         screenshot("wall_deleted");
         try (Stream<Path> files1 = Files.walk(client.gameDirectory.toPath())) {
-            LOGGER.info("RESULT files left of the deleted image: {}", files1.filter(path -> path.getFileName().toString().startsWith(hash)).toList());
+            LOGGER.info("RESULT files left of the deleted image: {}", files1.filter(path -> hashes.stream().anyMatch(path.getFileName().toString()::startsWith)).toList());
         }
+
+        // 11. Mods that protect land have to be respected
+        PaintingEntity last = place(new BlockPos(0, GROUND + 25, 0));
+        look(last.position().add(0, 0, 3), 180);
+        for (boolean value : new boolean[]{true, false}) {
+            claimed = value;
+            int width = onServer(() -> {
+                receive(new Packets.EditPainting(last.getId(), Optional.empty(), style(2, 2, "", false, false)));
+                return last.state().style().width();
+            });
+            claimed = false;
+            LOGGER.info("RESULT edit while {}: {}", value ? "protected" : "not protected", width == (value ? 1 : 2) ? "correct" : "WRONG");
+        }
+
+        // 12. A cancelled upload must not leave anything behind
+        Path folder = onServer(() -> new GameServer(client.getSingleplayerServer()).directory());
+        long before = countFiles(folder);
+        onClient(() -> {
+            // Send the packets ourselves, a local server is so fast that a normal upload would already be finished
+            Artwork unknown = new Artwork("0".repeat(64), "1".repeat(64), 4000, 3000, false);
+            PaintingClient.send(new Packets.UploadStart(1, unknown, "cancelled", false, 1, 1, 3_000_000, 500_000));
+            return null;
+        });
+        // The server ignores everything that is sent before it is ready
+        pause(500);
+        onClient(() -> {
+            for (int i = 0; i < 10; i++) {
+                PaintingClient.send(new Packets.UploadChunk(new byte[Packets.CHUNK]));
+            }
+            return null;
+        });
+        pause(500);
+        long during = countFiles(folder);
+        onClient(() -> {
+            PaintingClient.send(new Packets.UploadCancel());
+            return null;
+        });
+        pause(1000);
+        LOGGER.info("RESULT cancelled upload: {}", during == before + 1 && countFiles(folder) == before ? "correct" : "WRONG");
     }
 
     /**
@@ -316,11 +402,38 @@ public final class SelfTest {
         pause(3000);
     }
 
+    /**
+     * Build a ceiling in front of the wall or remove it, has to be called on the server
+     */
+    private void fillCeiling(String block) {
+        MinecraftServer server = client.getSingleplayerServer();
+        server.getCommands().performPrefixedCommand(server.createCommandSourceStack(), "fill -8 " + (GROUND + 6) + " 0 8 " + (GROUND + 6) + " 8 " + block);
+    }
+
+    private static long countFiles(Path folder) throws IOException {
+        try (Stream<Path> walk = Files.walk(folder)) {
+            return walk.filter(Files::isRegularFile).count();
+        }
+    }
+
+    private static PaintingStyle style(int width, int height, String frame, boolean glowing, boolean flat) {
+        return PaintingStyle.DEFAULT.withSize(width, height).withFrame(frame).withFlat(flat)
+                .withGlow(glowing ? PaintingStyle.Glow.IMAGE : PaintingStyle.Glow.OFF);
+    }
+
+    /**
+     * Let the server handle a packet as if the player sent it, has to be called on the server
+     */
+    private void receive(Packet packet) {
+        ServerPlayer player = client.getSingleplayerServer().getPlayerList().getPlayers().get(0);
+        PaintingServer.get().receive(new GameUser(player), Protocol.encode(packet));
+    }
+
     private GalleryEntry upload(String file) throws Exception {
         CompletableFuture<GalleryEntry> result = new CompletableFuture<>();
         long start = System.nanoTime();
         onClient(() -> {
-            Uploader.prepare(images.resolve(file).toString(), 8192, 64 * 1024 * 1024, prepared -> {
+            Uploader.prepare(images.resolve(file).toString(), LIMITS, prepared -> {
                 LOGGER.info("{} prepared after {} ms", file, (System.nanoTime() - start) / 1000000);
                 Uploader.upload(prepared, prepared.name(), false, 3, 3, new Uploader.Listener() {
                     @Override
@@ -329,11 +442,11 @@ public final class SelfTest {
                     }
 
                     @Override
-                    public void failed(Component reason) {
-                        result.completeExceptionally(new IOException(file + ": " + reason.getString()));
+                    public void failed(Text reason) {
+                        result.completeExceptionally(new IOException(file + ": " + reason.value()));
                     }
                 });
-            }, reason -> result.completeExceptionally(new IOException(file + ": " + reason.getString())));
+            }, reason -> result.completeExceptionally(new IOException(file + ": " + reason.value())));
             return null;
         });
         return result.get(60, TimeUnit.SECONDS);

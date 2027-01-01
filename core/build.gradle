@@ -1,0 +1,77 @@
+// Everything that is the same for all Minecraft versions.
+// It is compiled on its own here, without Minecraft, a mod loader or LWJGL. If this fails, some code is in the wrong place
+plugins {
+    id 'java'
+}
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(21)
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 21
+}
+
+configurations {
+    downgrader
+    // The parts of the Java library that are missing in Java 8
+    java8Library
+}
+
+dependencies {
+    downgrader "xyz.wagyourtail.jvmdowngrader:jvmdowngrader:${jvmdowngrader_version}:all"
+    java8Library("xyz.wagyourtail.jvmdowngrader:jvmdowngrader-java-api:${jvmdowngrader_version}:downgraded-8") { transitive = false }
+    // The library above uses it, old versions of Forge already contain it
+    java8Library 'org.ow2.asm:asm-tree:9.7.1'
+
+    // Every Minecraft version brings its own version of Gson, this is the oldest one (1.7.10)
+    compileOnly "com.google.code.gson:gson:${gson_version}"
+    implementation "org.joml:joml:${joml_version}"
+    implementation "com.twelvemonkeys.imageio:imageio-webp:${twelvemonkeys_version}"
+
+    testImplementation "com.google.code.gson:gson:${gson_version}"
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+test {
+    useJUnitPlatform()
+}
+
+// Old Minecraft versions run on Java 8, so the same tests also have to pass after the classes were translated for it.
+// This works without these versions, which are not part of the normal build
+def downgrades = ['main', 'test'].collectEntries { name ->
+    def source = sourceSets.getByName(name)
+    def input = source.java.classesDirectory
+    def output = layout.buildDirectory.dir("java8/${name}")
+    def task = tasks.register("downgrade${name.capitalize()}", JavaExec) {
+        dependsOn tasks.named(source.classesTaskName)
+        inputs.dir(input)
+        inputs.files(source.compileClasspath)
+        outputs.dir(output)
+        javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+        classpath = configurations.downgrader
+        mainClass = 'xyz.wagyourtail.jvmdg.cli.Main'
+        args '-c', '52', 'downgrade', '-t', input.get().asFile.path, output.get().asFile.path, '-cp', source.compileClasspath.asPath
+        doFirst {
+            // Remove classes that do not exist anymore
+            project.delete(output)
+        }
+    }
+    [name, files(output).builtBy(task)]
+}
+
+tasks.register('testJava8', Test) {
+    group = 'verification'
+    description = 'Runs the tests with Java 8'
+    useJUnitPlatform()
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(8) }
+    testClassesDirs = downgrades.test
+    // The same as for the normal tests, only with the translated classes
+    classpath = downgrades.test + downgrades.main + configurations.java8Library +
+                files(sourceSets.main.resources.srcDirs, sourceSets.test.resources.srcDirs) + configurations.testRuntimeClasspath
+}
+
+tasks.named('check') {
+    dependsOn 'testJava8'
+}

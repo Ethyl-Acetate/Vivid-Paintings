@@ -1,9 +1,12 @@
 // `PaintingEntity.java`: The painting on a wall, floor or ceiling
 package com.vividpaintings.entity;
 
-import com.vividpaintings.Artwork;
-import com.vividpaintings.VividPaintings;
-import com.vividpaintings.client.ClientNetwork;
+import com.vividpaintings.Content;
+import com.vividpaintings.client.ClientPainting;
+import com.vividpaintings.client.PaintingClient;
+import com.vividpaintings.painting.PaintingShape;
+import com.vividpaintings.painting.PaintingState;
+import com.vividpaintings.painting.Side;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
@@ -27,29 +30,12 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
-public class PaintingEntity extends BlockAttachedEntity {
-    // Thickness of the canvas in blocks
-    public static final double THICKNESS = 1 / 16.0;
+public class PaintingEntity extends BlockAttachedEntity implements ClientPainting {
+    // Everything about the painting in the same form as it is saved
+    private static final EntityDataAccessor<CompoundTag> STATE = SynchedEntityData.defineId(PaintingEntity.class, EntityDataSerializers.COMPOUND_TAG);
 
-    // The image, split up as there is no fitting type for the whole record
-    private static final EntityDataAccessor<String> HASH = SynchedEntityData.defineId(PaintingEntity.class, EntityDataSerializers.STRING);
-    private static final EntityDataAccessor<Integer> IMAGE_WIDTH = SynchedEntityData.defineId(PaintingEntity.class, EntityDataSerializers.INT);
-    private static final EntityDataAccessor<Integer> IMAGE_HEIGHT = SynchedEntityData.defineId(PaintingEntity.class, EntityDataSerializers.INT);
-
-    // The style
-    private static final EntityDataAccessor<Integer> WIDTH = SynchedEntityData.defineId(PaintingEntity.class, EntityDataSerializers.INT);
-    private static final EntityDataAccessor<Integer> HEIGHT = SynchedEntityData.defineId(PaintingEntity.class, EntityDataSerializers.INT);
-    private static final EntityDataAccessor<String> FRAME = SynchedEntityData.defineId(PaintingEntity.class, EntityDataSerializers.STRING);
-    private static final EntityDataAccessor<Byte> FLAGS = SynchedEntityData.defineId(PaintingEntity.class, EntityDataSerializers.BYTE);
-
-    // The side of the block it hangs on, and where its top points to if it lies on the floor or the ceiling
-    private static final EntityDataAccessor<Direction> FACING = SynchedEntityData.defineId(PaintingEntity.class, EntityDataSerializers.DIRECTION);
-    private static final EntityDataAccessor<Direction> TOP = SynchedEntityData.defineId(PaintingEntity.class, EntityDataSerializers.DIRECTION);
-
-    // Bits of `FLAGS`
-    private static final int FLAG_ALPHA = 1;
-    private static final int FLAG_GLOWING = 2;
-    private static final int FLAG_FLAT = 4;
+    // The content of `STATE`, so it does not have to be read again in each frame
+    private PaintingState state = PaintingState.DEFAULT;
 
     public PaintingEntity(EntityType<? extends PaintingEntity> type, Level level) {
         super(type, level);
@@ -64,112 +50,72 @@ public class PaintingEntity extends BlockAttachedEntity {
      * @param top    The horizontal direction its top points to, ignored on walls
      */
     public PaintingEntity(Level level, BlockPos pos, Direction facing, Direction top) {
-        this(VividPaintings.PAINTING_ENTITY, level);
+        this(Content.PAINTING_ENTITY, level);
         this.pos = pos;
-        entityData.set(FACING, facing);
-        entityData.set(TOP, top);
+        setState(state.withDirection(toSide(facing), toSide(top)));
         recalculateBoundingBox();
+    }
+
+    private static Side toSide(Direction direction) {
+        return Side.of(direction.get3DDataValue());
+    }
+
+    private static Direction toDirection(Side side) {
+        return Direction.from3DDataValue(side.ordinal());
     }
 
     @Override
     protected void defineSynchedData(SynchedEntityData.Builder builder) {
-        builder.define(HASH, "");
-        builder.define(IMAGE_WIDTH, 1);
-        builder.define(IMAGE_HEIGHT, 1);
-        builder.define(WIDTH, PaintingStyle.DEFAULT.width());
-        builder.define(HEIGHT, PaintingStyle.DEFAULT.height());
-        builder.define(FRAME, PaintingStyle.DEFAULT.frame());
-        builder.define(FLAGS, (byte) 0);
-        builder.define(FACING, Direction.NORTH);
-        builder.define(TOP, Direction.NORTH);
+        builder.define(STATE, new CompoundTag());
     }
 
     @Override
     public void onSyncedDataUpdated(EntityDataAccessor<?> accessor) {
         super.onSyncedDataUpdated(accessor);
-        // Everything that changes the shape
-        if (WIDTH.equals(accessor) || HEIGHT.equals(accessor) || FACING.equals(accessor) || TOP.equals(accessor)) {
+        if (STATE.equals(accessor)) {
+            state = PaintingState.load(NbtConverter.fromNbt(entityData.get(STATE)));
             recalculateBoundingBox();
         }
     }
 
-    public Artwork getArtwork() {
-        String hash = entityData.get(HASH);
-        if (hash.isEmpty()) return Artwork.BLANK;
-        return new Artwork(hash, entityData.get(IMAGE_WIDTH), entityData.get(IMAGE_HEIGHT), hasFlag(FLAG_ALPHA));
+    @Override
+    public PaintingState state() {
+        return state;
     }
 
-    public void setArtwork(Artwork artwork) {
-        entityData.set(HASH, artwork.hash());
-        entityData.set(IMAGE_WIDTH, artwork.width());
-        entityData.set(IMAGE_HEIGHT, artwork.height());
-        setFlag(FLAG_ALPHA, artwork.alpha());
+    /**
+     * Change the painting, this is also sent to all clients
+     */
+    public void setState(PaintingState newState) {
+        // This calls `onSyncedDataUpdated` if something really changed
+        entityData.set(STATE, NbtConverter.toNbt(newState.save()));
     }
 
-    public PaintingStyle getStyle() {
-        return new PaintingStyle(entityData.get(WIDTH), entityData.get(HEIGHT), entityData.get(FRAME), hasFlag(FLAG_GLOWING), hasFlag(FLAG_FLAT));
+    @Override
+    public int entityId() {
+        return getId();
     }
 
-    public void setStyle(PaintingStyle style) {
-        entityData.set(WIDTH, style.width());
-        entityData.set(HEIGHT, style.height());
-        entityData.set(FRAME, style.frame());
-        setFlag(FLAG_GLOWING, style.glowing());
-        setFlag(FLAG_FLAT, style.flat());
-    }
-
-    private boolean hasFlag(int flag) {
-        return (entityData.get(FLAGS) & flag) != 0;
-    }
-
-    private void setFlag(int flag, boolean value) {
-        int flags = entityData.get(FLAGS);
-        entityData.set(FLAGS, (byte) (value ? flags | flag : flags & ~flag));
+    @Override
+    public boolean isGone() {
+        return isRemoved();
     }
 
     /**
      * Get the direction the painting looks to
      */
     public Direction getFacing() {
-        return entityData.get(FACING);
-    }
-
-    /**
-     * Get the direction from the center of the painting to its top
-     */
-    public Direction getTop() {
-        return getFacing().getAxis().isVertical() ? entityData.get(TOP) : Direction.UP;
-    }
-
-    /**
-     * Get the direction from the center to the right side, as seen by someone looking at the painting
-     */
-    public Direction getRight() {
-        // The cross product of the viewing direction and the top
-        Vec3 right = Vec3.atLowerCornerOf(getFacing().getOpposite().getNormal()).cross(Vec3.atLowerCornerOf(getTop().getNormal()));
-        return Direction.getNearest(right);
+        return toDirection(state.facing());
     }
 
     @Override
     protected void recalculateBoundingBox() {
         // This is also called by the constructor of `Entity`, when nothing is set up yet
-        if (pos == null || entityData == null) return;
+        if (pos == null || state == null) return;
 
-        int width = entityData.get(WIDTH);
-        int height = entityData.get(HEIGHT);
-        Vec3 normal = Vec3.atLowerCornerOf(getFacing().getNormal());
-        Vec3 top = Vec3.atLowerCornerOf(getTop().getNormal());
-        Vec3 right = Vec3.atLowerCornerOf(getRight().getNormal());
-
-        // Paintings with an even size are moved by half a block, so they always line up with the blocks
-        Vec3 center = Vec3.atCenterOf(pos)
-                .add(normal.scale(-0.5 + THICKNESS / 2))
-                .add(right.scale(width % 2 == 0 ? 0.5 : 0))
-                .add(top.scale(height % 2 == 0 ? 0.5 : 0));
-        Vec3 size = right.scale(width).add(top.scale(height)).add(normal.scale(THICKNESS));
-
-        setPosRaw(center.x, center.y, center.z);
-        setBoundingBox(AABB.ofSize(center, Math.abs(size.x), Math.abs(size.y), Math.abs(size.z)));
+        PaintingShape shape = PaintingShape.of(state, pos.getX(), pos.getY(), pos.getZ());
+        setPosRaw(shape.center().x, shape.center().y, shape.center().z);
+        setBoundingBox(new AABB(shape.minX(), shape.minY(), shape.minZ(), shape.maxX(), shape.maxY(), shape.maxZ()));
     }
 
     /**
@@ -212,7 +158,7 @@ public class PaintingEntity extends BlockAttachedEntity {
         if (!canBeEditedBy(player)) return InteractionResult.PASS;
 
         if (level().isClientSide && hand == InteractionHand.MAIN_HAND) {
-            ClientNetwork.openGallery(this);
+            PaintingClient.openMenu(this);
         }
         return InteractionResult.sidedSuccess(level().isClientSide);
     }
@@ -230,51 +176,35 @@ public class PaintingEntity extends BlockAttachedEntity {
 
         playSound(SoundEvents.PAINTING_BREAK, 1, 1);
         if (cause instanceof Player player && player.hasInfiniteMaterials()) return;
-        spawnAtLocation(VividPaintings.paintingItem());
+        spawnAtLocation(Content.paintingItem());
     }
 
     @Override
     public ItemStack getPickResult() {
-        return new ItemStack(VividPaintings.paintingItem());
+        return new ItemStack(Content.paintingItem());
     }
 
     @Override
     public float rotate(Rotation rotation) {
-        if (getFacing().getAxis().isHorizontal()) {
-            entityData.set(FACING, rotation.rotate(getFacing()));
-        }
-        entityData.set(TOP, rotation.rotate(entityData.get(TOP)));
+        // Vertical directions stay as they are
+        setState(state.withDirection(toSide(rotation.rotate(getFacing())), toSide(rotation.rotate(toDirection(state.lying())))));
         return super.rotate(rotation);
     }
 
     @Override
     public float mirror(Mirror mirror) {
-        return rotate(mirror.getRotation(getFacing().getAxis().isHorizontal() ? getFacing() : entityData.get(TOP)));
+        return rotate(mirror.getRotation(getFacing().getAxis().isHorizontal() ? getFacing() : toDirection(state.lying())));
     }
 
     @Override
     public void addAdditionalSaveData(CompoundTag tag) {
         super.addAdditionalSaveData(tag);
-        PaintingStyle style = getStyle();
-        tag.put("Artwork", getArtwork().save());
-        tag.putInt("Width", style.width());
-        tag.putInt("Height", style.height());
-        tag.putString("Frame", style.frame());
-        tag.putBoolean("Glows", style.glowing());
-        tag.putBoolean("Flat", style.flat());
-        tag.putInt("Facing", getFacing().get3DDataValue());
-        tag.putInt("Top", entityData.get(TOP).get2DDataValue());
+        tag.put(PaintingState.KEY, NbtConverter.toNbt(state.save()));
     }
 
     @Override
     public void readAdditionalSaveData(CompoundTag tag) {
-        entityData.set(FACING, Direction.from3DDataValue(tag.getInt("Facing")));
-        entityData.set(TOP, Direction.from2DDataValue(tag.getInt("Top")));
-        setArtwork(Artwork.load(tag.getCompound("Artwork")));
-        setStyle(new PaintingStyle(tag.getInt("Width"), tag.getInt("Height"), tag.getString("Frame"),
-                tag.getBoolean("Glows"), tag.getBoolean("Flat")).sanitized());
-
-        // The block has to be read last, as changing the shape needs it to be valid
+        setState(PaintingState.load(NbtConverter.fromNbt(tag.getCompound(PaintingState.KEY))));
         super.readAdditionalSaveData(tag);
         recalculateBoundingBox();
     }

@@ -5,10 +5,6 @@ plugins {
 
 def gameVersion = '1.16.5'
 
-// The sources use Java 21 like everywhere else, but this Minecraft version runs on Java 8.
-// So the classes are translated after compiling, and the missing parts of the Java library are packed into the mod
-def javaLauncher21 = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
-
 // An automatic in-game check, only used in development and never packed into the mod
 sourceSets {
     selftest {
@@ -17,10 +13,7 @@ sourceSets {
     }
 }
 
-sourceSets.test.java.srcDir rootProject.file('common/src/test/java')
-
 configurations {
-    downgrader
     // Libraries that are packed into the mod, Forge can not load them from a jar inside of our jar yet
     bundled
     implementation.extendsFrom bundled
@@ -30,10 +23,8 @@ base {
     archivesName = "${mod_id}-forge-${gameVersion}"
 }
 
-java {
-    // The game and the tools of ForgeGradle need Java 8, only the compiler is newer
-    toolchain.languageVersion = JavaLanguageVersion.of(8)
-}
+// Translates our classes for Java 8
+apply from: rootProject.file('gradle/java8.gradle')
 
 minecraft {
     mappings channel: 'official', version: gameVersion
@@ -70,51 +61,9 @@ minecraft {
 dependencies {
     minecraft "net.minecraftforge:forge:${gameVersion}-${forge_1_16_5_version}"
 
-    downgrader "xyz.wagyourtail.jvmdowngrader:jvmdowngrader:${jvmdowngrader_version}:all"
     bundled("xyz.wagyourtail.jvmdowngrader:jvmdowngrader-java-api:${jvmdowngrader_version}:downgraded-8") { transitive = false }
     bundled "org.joml:joml:${joml_version}"
     bundled "com.twelvemonkeys.imageio:imageio-webp:${twelvemonkeys_version}"
-
-    testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
-    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
-}
-
-// ForgeGradle has compile tasks of its own, so only change the ones that belong to our sources
-def ourTasks = sourceSets.collect { it.compileJavaTaskName }
-tasks.withType(JavaCompile).matching { it.name in ourTasks }.configureEach { task ->
-    options.release = 21
-    javaCompiler = javaToolchains.compilerFor { languageVersion = JavaLanguageVersion.of(21) }
-    // Translated classes must not be mixed with new ones
-    options.incremental = false
-
-    def execution = project.objects.newInstance(ExecAccess).operations
-    def output = task.destinationDirectory
-    def temporary = layout.buildDirectory.dir("downgraded/${task.name}")
-    def classpath = task.classpath
-    def downgrader = configurations.downgrader
-    inputs.files(downgrader)
-    doLast {
-        project.delete(temporary)
-        execution.javaexec {
-            executable = javaLauncher21.get().executablePath.asFile.path
-            it.classpath = downgrader
-            mainClass = 'xyz.wagyourtail.jvmdg.cli.Main'
-            args '-c', '52', 'downgrade', '-t', output.get().asFile.path, temporary.get().asFile.path, '-cp', classpath.asPath
-        }
-        project.sync {
-            from temporary
-            into output
-        }
-    }
-}
-
-interface ExecAccess {
-    @Inject
-    ExecOperations getOperations()
-}
-
-test {
-    useJUnitPlatform()
 }
 
 processResources {

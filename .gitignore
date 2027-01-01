@@ -4,6 +4,9 @@ build/
 out/
 .jvmdg/
 
+# Finished jars for testing in the game
+/jars/
+
 # Minecraft runs & JVM crash logs
 run/
 runs/

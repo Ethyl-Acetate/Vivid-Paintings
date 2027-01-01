@@ -1,0 +1,65 @@
+// `ClientPlatform.java`: What the shared code needs from the Minecraft client
+package com.vividpaintings.client;
+
+import com.vividpaintings.client.gui.Menu;
+import com.vividpaintings.client.gui.Text;
+import com.vividpaintings.client.tile.AtlasTexture;
+
+import java.nio.file.Path;
+import java.util.UUID;
+
+/**
+ * All methods of the client side are called on the main thread, unless something else is mentioned
+ */
+public interface ClientPlatform {
+    /**
+     * Get the folder of the game
+     */
+    Path gameDirectory();
+
+    /**
+     * Get something that is different for each server and for each singleplayer world, such as an address or a path
+     */
+    String serverAddress();
+
+    UUID playerId();
+
+    /**
+     * Run something on the main thread, can be called from any thread
+     */
+    void execute(Runnable task);
+
+    /**
+     * Run something once after the current frame is finished
+     */
+    void afterFrame(Runnable task);
+
+    void send(byte[] packet);
+
+    /**
+     * Create an empty texture with a second level that has half the size
+     * @param index  A number that is different for each texture
+     * @param size   The side length in pixels
+     * @param smooth Whether pixels are blended when they are bigger than the ones of the screen
+     */
+    AtlasTexture createTexture(int index, int size, boolean smooth);
+
+    /**
+     * Show a menu
+     * @param menu The menu, null to go back to the game
+     */
+    void open(Menu menu);
+
+    /**
+     * Get the open menu
+     * @return the menu, null if something else or nothing is open
+     */
+    Menu menu();
+
+    /**
+     * Check whether a block exists in this Minecraft version
+     */
+    boolean hasBlock(String id);
+
+    Text blockName(String id);
+}

@@ -1,9 +1,9 @@
 // `ClientImage.java`: An image that is currently in use on this computer, and what is available of it
 package com.vividpaintings.client.tile;
 
-import com.vividpaintings.Artwork;
 import com.vividpaintings.image.Pyramid;
 import com.vividpaintings.image.TileFile;
+import com.vividpaintings.painting.Artwork;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -28,6 +28,7 @@ public final class ClientImage {
     long lastUsed; // The last frame it was needed
     double distance = Double.MAX_VALUE; // How far away the closest painting that needs the original is
     boolean checked; // Whether the server was asked if the image still exists
+    long retryAt = Long.MAX_VALUE; // When to ask the server again if it is missing, in milliseconds
     volatile boolean closed;
 
     ClientImage(Artwork artwork) {

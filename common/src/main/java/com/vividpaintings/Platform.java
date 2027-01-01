@@ -3,17 +3,16 @@ package com.vividpaintings;
 
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.Entity;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.nio.file.Path;
 
 public interface Platform {
     /**
-     * Get the folder for configuration files
-     */
-    Path configDirectory();
-
-    /**
      * Send a packet to a player, called on the server
+     * <br>Does nothing if the client of the player does not know our packets
      */
     void sendToPlayer(ServerPlayer player, CustomPacketPayload payload);
 
@@ -22,15 +21,22 @@ public interface Platform {
      */
     void sendToServer(CustomPacketPayload payload);
 
+    /**
+     * Ask all other mods whether a player may interact with an entity, by firing the event of the mod loader for it
+     */
+    boolean allowsInteraction(ServerPlayer player, Entity entity);
+
     static Platform get() {
         return Holder.instance;
     }
 
     /**
-     * Set the implementation, has to be called first by each mod loader
+     * Prepare everything, has to be called first by each mod loader
+     * @param configDirectory The folder for configuration files
      */
-    static void set(Platform platform) {
+    static void start(Platform platform, Path configDirectory) {
         Holder.instance = platform;
+        VividPaintings.start(new GameLog(LoggerFactory.getLogger(VividPaintings.MOD_ID)), configDirectory);
     }
 
     /**
@@ -40,6 +46,26 @@ public interface Platform {
         private static Platform instance;
 
         private Holder() {
+        }
+    }
+
+    /**
+     * Writes our messages to the log of the game
+     */
+    record GameLog(Logger logger) implements Log {
+        @Override
+        public void info(String message, Object... arguments) {
+            logger.info(message, arguments);
+        }
+
+        @Override
+        public void warn(String message, Object... arguments) {
+            logger.warn(message, arguments);
+        }
+
+        @Override
+        public void error(String message, Object... arguments) {
+            logger.error(message, arguments);
         }
     }
 }

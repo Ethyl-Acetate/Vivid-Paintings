@@ -6,9 +6,10 @@ import com.vividpaintings.VividPaintings;
 import com.vividpaintings.image.PixelBuffer;
 import com.vividpaintings.image.Pyramid;
 import com.vividpaintings.image.TileFile;
-import org.lwjgl.system.MemoryUtil;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.IntBuffer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -29,6 +30,9 @@ public final class TileCache {
 
     private static final int THREADS = 2;
 
+    // Space for the pixels of a tile and its second level, in bytes
+    private static final int BUFFER_SIZE = Pyramid.PADDED * Pyramid.PADDED * 5;
+
     // A tile stays at least this many frames, as the previous frame could still need it
     private static final int KEEP_FRAMES = 3;
 
@@ -38,6 +42,9 @@ public final class TileCache {
     private final ExecutorService decoders = Executors.newFixedThreadPool(THREADS,
             Thread.ofPlatform().daemon().priority(Thread.NORM_PRIORITY - 1).name("Vivid Paintings tiles ", 0).factory());
     private final Queue<Decoded> decoded = new ConcurrentLinkedQueue<>();
+
+    // Memory that OpenGL can read directly. It is used again, as Java is slow to give it free
+    private final Queue<IntBuffer> buffers = new ConcurrentLinkedQueue<>();
 
     private final List<AtlasPage> pages = new ArrayList<>();
     private final Deque<Tile> freeSlots = new ArrayDeque<>(); // Only `page` and `slot` of these are used
@@ -178,16 +185,21 @@ public final class TileCache {
     /**
      * Helper to convert a tile and its second level to the byte order of OpenGL
      */
-    private static IntBuffer pack(PixelBuffer pixels) {
+    private IntBuffer pack(PixelBuffer pixels) {
         PixelBuffer half = pixels.half();
-        IntBuffer data = MemoryUtil.memAllocInt(pixels.pixels().length + half.pixels().length);
+        IntBuffer data = buffers.poll();
+        if (data == null) {
+            data = ByteBuffer.allocateDirect(BUFFER_SIZE).order(ByteOrder.nativeOrder()).asIntBuffer();
+        }
+        data.clear();
         for (PixelBuffer level : new PixelBuffer[]{pixels, half}) {
             for (int color : level.pixels()) {
                 // Swap red and blue
                 data.put(color & 0xFF00FF00 | color >> 16 & 255 | (color & 255) << 16);
             }
         }
-        return data.flip();
+        data.flip();
+        return data;
     }
 
     /**
@@ -224,9 +236,9 @@ public final class TileCache {
         return true;
     }
 
-    private static void free(Decoded result) {
+    private void free(Decoded result) {
         if (result.data != null) {
-            MemoryUtil.memFree(result.data);
+            buffers.add(result.data);
         }
     }
 
@@ -302,7 +314,7 @@ public final class TileCache {
         wanted.clear();
         resident.clear();
         freeSlots.clear();
-        pages.forEach(AtlasPage::delete);
+        pages.forEach(page -> page.texture.delete());
         pages.clear();
     }
 
