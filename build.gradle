@@ -1,0 +1,67 @@
+plugins {
+    id 'fabric-loom' version '1.10-SNAPSHOT' apply false
+    id 'net.neoforged.moddev' version '2.0.90' apply false
+}
+
+subprojects {
+    apply plugin: 'java'
+
+    group = mod_group
+    version = mod_version
+
+    repositories {
+        mavenCentral()
+    }
+
+    // `core` holds everything that is the same for all Minecraft versions.
+    // It is compiled directly into every jar, so there is no separate core jar
+    sourceSets.main {
+        java.srcDir rootProject.file('core/src/main/java')
+        resources.srcDir rootProject.file('core/src/main/resources')
+    }
+
+    tasks.withType(JavaCompile).configureEach {
+        options.encoding = 'UTF-8'
+    }
+}
+
+// The loaders for the current Minecraft version, older versions configure this on their own
+configure([project(':fabric'), project(':neoforge')]) {
+    base {
+        archivesName = "${mod_id}-${project.name}-${minecraft_version}"
+    }
+
+    java {
+        toolchain.languageVersion = JavaLanguageVersion.of(21)
+    }
+
+    repositories {
+        maven { url = 'https://maven.parchmentmc.org/' }
+    }
+
+    // Both loaders compile the shared sources directly, so there is no separate common jar
+    sourceSets.main {
+        java.srcDir rootProject.file('common/src/main/java')
+        resources.srcDir rootProject.file('common/src/main/resources')
+    }
+
+    tasks.withType(JavaCompile).configureEach {
+        options.release = 21
+    }
+
+    tasks.named('processResources') {
+        def props = [
+                mod_id           : mod_id,
+                mod_name         : mod_name,
+                mod_description  : mod_description,
+                version          : mod_version,
+                minecraft_version: minecraft_version,
+                fabric_loader    : fabric_loader_version,
+                neoforge_version : neoforge_version
+        ]
+        inputs.properties(props)
+        filesMatching(['fabric.mod.json', 'META-INF/neoforge.mods.toml']) {
+            expand props
+        }
+    }
+}

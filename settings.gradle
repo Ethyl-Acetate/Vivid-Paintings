@@ -1,0 +1,13 @@
+pluginManagement {
+    repositories {
+        gradlePluginPortal()
+        mavenCentral()
+        maven { url = 'https://maven.fabricmc.net/' }
+        maven { url = 'https://maven.neoforged.net/releases' }
+        maven { url = 'https://maven.minecraftforge.net/' }
+    }
+}
+
+rootProject.name = 'VividPaintings'
+// `fabric` and `neoforge` are for the current Minecraft version, older versions have it in their name
+include 'fabric', 'neoforge', 'forge-1.16.5'

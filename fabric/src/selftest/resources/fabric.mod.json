@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "vividpaintings_selftest",
+  "version": "1.0.0",
+  "name": "Vivid Paintings Self Test",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["com.vividpaintings.selftest.fabric.SelfTestFabric"]
+  },
+  "depends": {
+    "vividpaintings": "*"
+  }
+}

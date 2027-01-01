@@ -1,0 +1,70 @@
+plugins {
+    id 'net.neoforged.moddev'
+}
+
+def bundled = ['com.twelvemonkeys.common:common-lang', 'com.twelvemonkeys.common:common-io',
+               'com.twelvemonkeys.common:common-image', 'com.twelvemonkeys.imageio:imageio-core',
+               'com.twelvemonkeys.imageio:imageio-metadata', 'com.twelvemonkeys.imageio:imageio-webp']
+
+// An automatic in-game check, only used in development and never packed into the mod
+sourceSets {
+    selftest {
+        java.srcDir rootProject.file('common/src/selftest/java')
+        compileClasspath += main.compileClasspath + main.output
+        runtimeClasspath += main.runtimeClasspath + main.output
+    }
+}
+
+neoForge {
+    version = neoforge_version
+    addModdingDependenciesTo(sourceSets.selftest)
+
+    parchment {
+        minecraftVersion = minecraft_version
+        mappingsVersion = parchment_version
+    }
+
+    mods {
+        vividpaintings {
+            sourceSet sourceSets.main
+        }
+        vividpaintings_selftest {
+            sourceSet sourceSets.selftest
+        }
+    }
+
+    runs {
+        client {
+            client()
+            gameDirectory = file('runs/client')
+            loadedMods = [mods.vividpaintings]
+        }
+        server {
+            server()
+            gameDirectory = file('runs/server')
+            loadedMods = [mods.vividpaintings]
+        }
+        gameTestServer {
+            // Starts a server without any interaction and stops it again, shows that the mod works without client classes
+            type = 'gameTestServer'
+            gameDirectory = file('runs/gametest')
+            loadedMods = [mods.vividpaintings]
+        }
+        selftest {
+            client()
+            gameDirectory = file('runs/selftest')
+            sourceSet = sourceSets.selftest
+            loadedMods = [mods.vividpaintings, mods.vividpaintings_selftest]
+            // Uses the same test images as Fabric
+            systemProperty 'vividpaintings.images', rootProject.file('fabric/runs/selftest/images').path
+            systemProperty 'vividpaintings.output', project.file('runs/selftest/output').path
+            programArguments.addAll '--width', '1920', '--height', '1080'
+        }
+    }
+}
+
+dependencies {
+    bundled.each {
+        jarJar(implementation(additionalRuntimeClasspath("${it}:${twelvemonkeys_version}")))
+    }
+}

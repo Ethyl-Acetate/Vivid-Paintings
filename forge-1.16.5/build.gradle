@@ -1,0 +1,162 @@
+plugins {
+    id 'net.minecraftforge.gradle' version '6.0.54'
+    id 'com.gradleup.shadow' version '8.3.10'
+}
+
+def gameVersion = '1.16.5'
+
+// The sources use Java 21 like everywhere else, but this Minecraft version runs on Java 8.
+// So the classes are translated after compiling, and the missing parts of the Java library are packed into the mod
+def javaLauncher21 = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+
+// An automatic in-game check, only used in development and never packed into the mod
+sourceSets {
+    selftest {
+        compileClasspath += main.compileClasspath + main.output
+        runtimeClasspath += main.runtimeClasspath + main.output
+    }
+}
+
+sourceSets.test.java.srcDir rootProject.file('common/src/test/java')
+
+configurations {
+    downgrader
+    // Libraries that are packed into the mod, Forge can not load them from a jar inside of our jar yet
+    bundled
+    implementation.extendsFrom bundled
+}
+
+base {
+    archivesName = "${mod_id}-forge-${gameVersion}"
+}
+
+java {
+    // The game and the tools of ForgeGradle need Java 8, only the compiler is newer
+    toolchain.languageVersion = JavaLanguageVersion.of(8)
+}
+
+minecraft {
+    mappings channel: 'official', version: gameVersion
+
+    runs {
+        client {
+            workingDirectory file('runs/client')
+            mods {
+                vividpaintings { source sourceSets.main }
+            }
+        }
+        server {
+            workingDirectory file('runs/server')
+            args '--nogui'
+            mods {
+                vividpaintings { source sourceSets.main }
+            }
+        }
+        selftest {
+            parent runs.client
+            workingDirectory file('runs/selftest')
+            // Uses the same test images as Fabric
+            property 'vividpaintings.images', rootProject.file('fabric/runs/selftest/images').path
+            property 'vividpaintings.output', file('runs/selftest/output').path
+            args '--width', '1920', '--height', '1080'
+            mods {
+                vividpaintings { source sourceSets.main }
+                vividpaintings_selftest { source sourceSets.selftest }
+            }
+        }
+    }
+}
+
+dependencies {
+    minecraft "net.minecraftforge:forge:${gameVersion}-${forge_1_16_5_version}"
+
+    downgrader "xyz.wagyourtail.jvmdowngrader:jvmdowngrader:${jvmdowngrader_version}:all"
+    bundled("xyz.wagyourtail.jvmdowngrader:jvmdowngrader-java-api:${jvmdowngrader_version}:downgraded-8") { transitive = false }
+    bundled "org.joml:joml:${joml_version}"
+    bundled "com.twelvemonkeys.imageio:imageio-webp:${twelvemonkeys_version}"
+
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+// ForgeGradle has compile tasks of its own, so only change the ones that belong to our sources
+def ourTasks = sourceSets.collect { it.compileJavaTaskName }
+tasks.withType(JavaCompile).matching { it.name in ourTasks }.configureEach { task ->
+    options.release = 21
+    javaCompiler = javaToolchains.compilerFor { languageVersion = JavaLanguageVersion.of(21) }
+    // Translated classes must not be mixed with new ones
+    options.incremental = false
+
+    def execution = project.objects.newInstance(ExecAccess).operations
+    def output = task.destinationDirectory
+    def temporary = layout.buildDirectory.dir("downgraded/${task.name}")
+    def classpath = task.classpath
+    def downgrader = configurations.downgrader
+    inputs.files(downgrader)
+    doLast {
+        project.delete(temporary)
+        execution.javaexec {
+            executable = javaLauncher21.get().executablePath.asFile.path
+            it.classpath = downgrader
+            mainClass = 'xyz.wagyourtail.jvmdg.cli.Main'
+            args '-c', '52', 'downgrade', '-t', output.get().asFile.path, temporary.get().asFile.path, '-cp', classpath.asPath
+        }
+        project.sync {
+            from temporary
+            into output
+        }
+    }
+}
+
+interface ExecAccess {
+    @Inject
+    ExecOperations getOperations()
+}
+
+test {
+    useJUnitPlatform()
+}
+
+processResources {
+    def props = [
+            mod_id         : mod_id,
+            mod_name       : mod_name,
+            mod_description: mod_description,
+            version        : mod_version,
+            minecraft      : gameVersion,
+            forge_version  : forge_1_16_5_version
+    ]
+    inputs.properties(props)
+    filesMatching('META-INF/mods.toml') {
+        expand props
+    }
+}
+
+jar {
+    // Does not work without the bundled libraries
+    archiveClassifier = 'slim'
+}
+
+shadowJar {
+    archiveClassifier = ''
+    configurations = [project.configurations.bundled]
+
+    // Other mods might bring different versions of the same libraries
+    def libraries = 'com.vividpaintings.libraries'
+    relocate 'xyz.wagyourtail.jvmdg', "${libraries}.jvmdg"
+    relocate 'org.joml', "${libraries}.joml"
+    relocate 'com.twelvemonkeys', "${libraries}.twelvemonkeys"
+
+    // We create the reader ourselves, it must not appear in the image formats of other mods
+    exclude 'META-INF/services/**', 'META-INF/versions/**', 'META-INF/maven/**', 'META-INF/coverage/**', 'unicode/**', 'module-info.class'
+    minimize {
+        // These find some of their classes by name
+        exclude(dependency('com.twelvemonkeys.*:.*'))
+    }
+}
+
+reobf {
+    shadowJar {}
+}
+
+assemble.dependsOn shadowJar

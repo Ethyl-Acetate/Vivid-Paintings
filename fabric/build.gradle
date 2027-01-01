@@ -1,0 +1,77 @@
+plugins {
+    id 'fabric-loom'
+}
+
+// An automatic in-game check, only used in development and never packed into the mod
+sourceSets {
+    selftest {
+        compileClasspath += main.compileClasspath + main.output
+        runtimeClasspath += main.runtimeClasspath + main.output
+    }
+}
+
+def bundled = ['com.twelvemonkeys.common:common-lang', 'com.twelvemonkeys.common:common-io',
+               'com.twelvemonkeys.common:common-image', 'com.twelvemonkeys.imageio:imageio-core',
+               'com.twelvemonkeys.imageio:imageio-metadata', 'com.twelvemonkeys.imageio:imageio-webp']
+
+sourceSets.selftest.java.srcDir rootProject.file('common/src/selftest/java')
+sourceSets.test.java.srcDir rootProject.file('common/src/test/java')
+
+test {
+    useJUnitPlatform()
+}
+
+dependencies {
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+
+    minecraft "com.mojang:minecraft:${minecraft_version}"
+    mappings loom.layered {
+        officialMojangMappings()
+        parchment("org.parchmentmc.data:parchment-${minecraft_version}:${parchment_version}@zip")
+    }
+
+    modImplementation "net.fabricmc:fabric-loader:${fabric_loader_version}"
+    modImplementation "net.fabricmc.fabric-api:fabric-api:${fabric_api_version}"
+
+    bundled.each {
+        include(implementation("${it}:${twelvemonkeys_version}"))
+    }
+}
+
+loom {
+    mods {
+        vividpaintings {
+            sourceSet sourceSets.main
+        }
+        vividpaintings_selftest {
+            sourceSet sourceSets.selftest
+        }
+    }
+
+    runs {
+        client {
+            runDir 'runs/client'
+        }
+        server {
+            runDir 'runs/server'
+        }
+        gametest {
+            // Starts a server without any interaction and stops it again, shows that the mod works without client classes
+            server()
+            configName = 'Fabric Game Test'
+            runDir 'runs/gametest'
+            property 'fabric-api.gametest'
+        }
+        selftest {
+            client()
+            configName = 'Fabric Self Test'
+            runDir 'runs/selftest'
+            source sourceSets.selftest
+            // `images` has to contain the test images, screenshots are written to `output`
+            property 'vividpaintings.images', project.file('runs/selftest/images').path
+            property 'vividpaintings.output', project.file('runs/selftest/output').path
+            programArgs '--width', '1920', '--height', '1080'
+        }
+    }
+}

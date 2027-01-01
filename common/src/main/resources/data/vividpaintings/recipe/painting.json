@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "ingredients": [
+    { "item": "minecraft:painting" },
+    { "item": "minecraft:paper" }
+  ],
+  "result": { "id": "vividpaintings:painting", "count": 1 }
+}
