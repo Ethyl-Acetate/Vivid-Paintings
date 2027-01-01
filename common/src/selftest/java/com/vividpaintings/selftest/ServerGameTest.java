@@ -58,7 +58,8 @@ public final class ServerGameTest {
         // Each test is in its own batch, so they never run at the same time
         return List.of(
                 new TestFunction("vividpaintings", "vividpaintings.server", "vividpaintings_selftest:empty", TIMEOUT, 0, true, ServerGameTest::play),
-                new TestFunction("vividpaintings_big", "vividpaintings.big", "vividpaintings_selftest:empty", TIMEOUT, 0, true, ServerGameTest::big));
+                new TestFunction("vividpaintings_big", "vividpaintings.big", "vividpaintings_selftest:empty", TIMEOUT, 0, true, ServerGameTest::big),
+                new TestFunction("vividpaintings_move", "vividpaintings.move", "vividpaintings_selftest:empty", TIMEOUT, 0, true, ServerGameTest::move));
     }
 
     private static void play(GameTestHelper helper) {
@@ -85,7 +86,7 @@ public final class ServerGameTest {
         }).thenExecute(() -> {
             // 3. Show it on the painting
             PaintingStyle style = PaintingStyle.DEFAULT.withSize(2, 2);
-            send(player, new Packets.EditPainting(1, painting.get().getId(), Optional.of(find(player).id()), style, false));
+            send(player, new Packets.EditPainting(1, painting.get().getId(), painting.get().block(), Optional.of(find(player).id()), style, false));
             helper.assertTrue(painting.get().state().artwork().equals(artwork), "The painting does not show the image");
             helper.assertTrue(painting.get().state().style().equals(style), "The painting has the wrong size");
 
@@ -121,7 +122,7 @@ public final class ServerGameTest {
 
         // 1. Make it as big as possible
         PaintingStyle style = PaintingStyle.DEFAULT.withSize(PaintingStyle.MAX_SIZE, PaintingStyle.MAX_SIZE);
-        send(player, new Packets.EditPainting(1, big.getId(), Optional.empty(), style, false));
+        send(player, new Packets.EditPainting(1, big.getId(), big.block(), Optional.empty(), style, false));
         AABB box = big.getBoundingBox();
         helper.assertTrue(box.getXsize() == PaintingStyle.MAX_SIZE && box.getYsize() == PaintingStyle.MAX_SIZE, "The painting has the wrong size");
 
@@ -158,22 +159,62 @@ public final class ServerGameTest {
 
         // 5. The neighbor has to grow away from the big one. There are enough blocks allowed by default to do that
         player.moveTo(edge, covered.getY(), center.getZ() + 3);
-        send(player, new Packets.EditPainting(2, neighbor.getId(), Optional.empty(), PaintingStyle.DEFAULT.withSize(3, 1), false));
+        send(player, new Packets.EditPainting(2, neighbor.getId(), neighbor.block(), Optional.empty(), PaintingStyle.DEFAULT.withSize(3, 1), false));
         helper.assertTrue(neighbor.state().style().width() == 3, "The neighbor did not become bigger");
         helper.assertTrue(neighbor.getBoundingBox().maxX == edge, "The neighbor is not directly next to the big painting");
         // Too big to go anywhere
-        send(player, new Packets.EditPainting(3, neighbor.getId(), Optional.empty(), PaintingStyle.DEFAULT.withSize(12, 1), false));
+        send(player, new Packets.EditPainting(3, neighbor.getId(), neighbor.block(), Optional.empty(), PaintingStyle.DEFAULT.withSize(12, 1), false));
         helper.assertTrue(neighbor.state().style().width() == 3, "The neighbor covers the big painting");
 
         // 6. The list has to follow every change
         player.moveTo(center.getX(), center.getY(), center.getZ() + 3);
-        send(player, new Packets.EditPainting(4, big.getId(), Optional.empty(), PaintingStyle.DEFAULT, false));
+        send(player, new Packets.EditPainting(4, big.getId(), big.block(), Optional.empty(), PaintingStyle.DEFAULT, false));
         helper.assertTrue(big.getBoundingBox().equals(small) && BigPaintings.of(level).isEmpty(), "The painting is still treated like a big one");
-        send(player, new Packets.EditPainting(5, big.getId(), Optional.empty(), style, false));
+        send(player, new Packets.EditPainting(5, big.getId(), big.block(), Optional.empty(), style, false));
         helper.assertTrue(!BigPaintings.of(level).isEmpty(), "The painting is not treated like a big one again");
         big.discard();
         neighbor.discard();
         helper.assertTrue(BigPaintings.of(level).isEmpty(), "The painting is still in the list after removing it");
+        PaintingServer.get().playerLeft(player.getUUID());
+        helper.succeed();
+    }
+
+    /**
+     * Check that a painting hangs on another block after moving it, and only depends on this one
+     */
+    private static void move(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ServerPlayer player = helper.makeMockServerPlayerInLevel();
+        // 1. Hang it up at a wall that is 4 blocks wide
+        BlockPos start = helper.absolutePos(new BlockPos(2, 40, 2));
+        PaintingEntity painting = hangUp(helper, start);
+        for (int i = 1; i <= 3; i++) {
+            level.setBlockAndUpdate(start.north().east(i), Blocks.STONE.defaultBlockState());
+        }
+        player.moveTo(start.getX() + 2, start.getY(), start.getZ() + 3);
+
+        // 2. Move it by 2.25 blocks
+        double x = painting.getX();
+        send(player, new Packets.EditPainting(1, painting.getId(), painting.block(), Optional.empty(), PaintingStyle.DEFAULT.withOffset(36, 0), true));
+        helper.assertTrue(painting.getX() == x + 2.25, "The painting is at the wrong place");
+        helper.assertTrue(painting.getPos().equals(start.east(2)) && painting.state().style().offsetX() == 4, "The painting hangs on the wrong block");
+
+        // 3. Saving keeps the new block
+        PaintingEntity loaded = new PaintingEntity(level, BlockPos.ZERO, Direction.NORTH, Direction.UP);
+        loaded.load(painting.saveWithoutId(new CompoundTag()));
+        helper.assertTrue(loaded.getPos().equals(painting.getPos()) && loaded.getBoundingBox().equals(painting.getBoundingBox()), "It is somewhere else after loading");
+
+        // 4. The end of the wall
+        send(player, new Packets.EditPainting(2, painting.getId(), painting.block(), Optional.empty(), PaintingStyle.DEFAULT.withOffset(32, 0), true));
+        helper.assertTrue(painting.getX() == x + 2.25, "The painting hangs in the air");
+
+        // 5. Only the block it hangs on is important
+        level.removeBlock(start.north(), false);
+        level.removeBlock(start.north().east(3), false);
+        helper.assertTrue(painting.survives(), "The painting needs a block it does not hang on");
+        level.removeBlock(start.north().east(2), false);
+        helper.assertTrue(!painting.survives(), "The painting does not need the block it hangs on");
+        painting.discard();
         PaintingServer.get().playerLeft(player.getUUID());
         helper.succeed();
     }

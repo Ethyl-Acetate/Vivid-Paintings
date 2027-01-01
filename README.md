@@ -9,11 +9,12 @@ Minecraft 模组：上传自己的图片并挂在墙上。
 - 上传：把文件拖进窗口、点“选择文件”，或粘贴路径 / 网址。支持 PNG、JPEG、WebP；BMP 和 GIF（只取第一帧）会转成无损 PNG。
 - 画廊里左键使用图片，右键查看大图、隐藏或删除。
 - “外观”里可以调整：
-  - 大小（最大 16 格）和位置（每次 1/16 格）。放大后碰到旁边的画时会自动避让
+  - 大小（最大 16 格）和位置（每次 1/16 格，可以沿着墙一直移动）。放大后碰到旁边的画时会自动避让
   - 对齐方式：保持图片比例，或者用拉伸、填充、裁剪占满整数格
   - 旋转和翻转，只影响这幅画，不修改图片文件
   - 画框和背景：可以用任意方块，包括其他模组的
   - 发光、贴纸模式、贴纸背面可见，以及贴近看时像素是锐利还是平滑
+- 画挂在离它中心最近的实心方块上，这个方块被破坏时画会掉落。移动画时会自动更换。
 - 潜行右键会穿过画，作用于后面的方块。例如空手潜行右键，可以打开藏在画后面的箱子。
 
 服务器和客户端都要安装。
@@ -67,7 +68,7 @@ gradlew :fabric:runGametest                     # 在专用服务器上检查，
 gradlew :fabric:runSelftest                     # 自动进游戏检查，NeoForge 同理
 ```
 
-1.16.5 和 1.7.10 已冻结，等 1.21.1 的功能全部完成后再更新，原因见 [ROADMAP.md](ROADMAP.md)。默认构建不包含它们，需要时加上 `-PoldVersions`：
+1.16.5 和 1.7.10 已冻结，等 1.21.1 的功能全部完成后再更新，在那之前可能编译不过，原因见 [ROADMAP.md](ROADMAP.md)。默认构建不包含它们，需要时加上 `-PoldVersions`：
 
 ```
 gradlew :forge-1.16.5:build -PoldVersions
@@ -75,7 +76,7 @@ gradlew :forge-1.16.5:runSelftest -PoldVersions
 gradlew :forge-1.7.10:runObfClient -PoldVersions -Pselftest   # 用打包好的 jar 在真正的 1.7.10 里检查
 ```
 
-设置环境变量 `SELFTEST_ONLY=look` 后，1.21.1 的 `runSelftest` 只检查外观、样式界面和实体查找性能，大约一分半钟；设置为 `search` 时只测实体查找性能。
+设置环境变量 `SELFTEST_ONLY=look` 后，1.21.1 的 `runSelftest` 只检查外观、样式界面和实体查找性能，大约一分半钟；设置为 `move` 时只检查移动画，`search` 只测实体查找性能。
 
 `runSelftest` 从 `fabric/runs/selftest/images` 读取测试图片，截图写到 `<加载器>/runs/selftest/output`。
 
@@ -85,4 +86,4 @@ gradlew :forge-1.7.10:runObfClient -PoldVersions -Pselftest   # 用打包好的 
 | `common` | 1.21.1 的代码，Fabric 和 NeoForge 共用 |
 | `fabric`、`neoforge` | 1.21.1 两个加载器各自的部分 |
 | `forge-1.16.5` | 1.16.5 的代码，已冻结 |
-| `forge-1.7.10` | 1.7.10 的原型，用来验证 `core` 的设计，不发布，已冻结 |
+| `forge-1.7.10` | 1.7.10 的原型，已完成对 `core` 设计的验证，不发布，已冻结 |

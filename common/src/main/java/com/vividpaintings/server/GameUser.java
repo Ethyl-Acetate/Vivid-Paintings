@@ -2,12 +2,15 @@
 package com.vividpaintings.server;
 
 import com.mojang.authlib.GameProfile;
+import com.vividpaintings.Content;
 import com.vividpaintings.Platform;
 import com.vividpaintings.VividPaintings;
 import com.vividpaintings.entity.PaintingEntity;
 import com.vividpaintings.network.Network;
+import com.vividpaintings.painting.GridPos;
 import com.vividpaintings.painting.PaintingShape;
 import com.vividpaintings.painting.PaintingState;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
@@ -97,18 +100,24 @@ public record GameUser(MinecraftServer server, GameProfile profile) implements U
         }
 
         @Override
-        public void setState(PaintingState state) {
-            painting.setState(state);
+        public GridPos block() {
+            return painting.block();
         }
 
         @Override
-        public PaintingShape shapeOf(PaintingState state) {
-            return painting.shapeOf(state);
+        public void place(GridPos block, PaintingState state) {
+            painting.place(block, state);
+        }
+
+        @Override
+        public boolean isWall(GridPos block) {
+            BlockPos pos = PaintingEntity.toBlockPos(block);
+            return painting.level().isLoaded(pos) && painting.isWall(pos);
         }
 
         @Override
         public List<PaintingShape> neighbors(PaintingShape area) {
-            return painting.neighbors(area).stream().map(other -> other.shapeOf(other.state())).toList();
+            return painting.neighbors(area).stream().map(PaintingEntity::shape).toList();
         }
 
         @Override
@@ -119,6 +128,21 @@ public record GameUser(MinecraftServer server, GameProfile profile) implements U
         @Override
         public boolean isAllowedByOtherMods() {
             return Platform.get().allowsInteraction(player, painting);
+        }
+
+        @Override
+        public boolean isReachable(PaintingShape shape) {
+            return player.canInteractWithEntity(PaintingEntity.boxOf(shape), EXTRA_REACH);
+        }
+
+        /**
+         * Asks about a painting that is not a part of the world, because other mods only look at the position of the entity
+         */
+        @Override
+        public boolean isAllowedAt(GridPos block, PaintingState state) {
+            PaintingEntity copy = new PaintingEntity(Content.PAINTING_ENTITY, painting.level());
+            copy.place(block, state);
+            return copy.canBeEditedBy(player) && Platform.get().allowsInteraction(player, copy);
         }
     }
 }

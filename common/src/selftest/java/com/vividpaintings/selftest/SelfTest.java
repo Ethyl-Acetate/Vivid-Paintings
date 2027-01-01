@@ -64,6 +64,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 public final class SelfTest {
@@ -78,8 +79,8 @@ public final class SelfTest {
     // The height of the ground in a flat world
     private static final int GROUND = -60;
 
-    // While this is set, a listener of the mod loader forbids to interact with entities, like a mod that protects land
-    public static volatile boolean claimed;
+    // A listener of the mod loader forbids to interact with these entities, like a mod that protects land
+    public static volatile Predicate<Entity> claimed = entity -> false;
 
     private final Minecraft client = Minecraft.getInstance();
     private final Path images = Path.of(System.getProperty("vividpaintings.images"));
@@ -88,6 +89,10 @@ public final class SelfTest {
     // Frame times since the last reset, in nanoseconds
     private final List<Long> frames = new ArrayList<>();
     private long lastFrame;
+
+    // All positions where a painting was visible since it is set here
+    private volatile PaintingEntity watched;
+    private final List<Double> seen = new ArrayList<>();
 
     /**
      * Has to be called after each frame
@@ -98,6 +103,15 @@ public final class SelfTest {
             frames.add(now - lastFrame);
         }
         lastFrame = now;
+
+        // Remember where the painting was seen
+        PaintingEntity painting = watched;
+        if (painting != null && clientPainting(painting) != null) {
+            double x = clientPainting(painting).getX();
+            if (seen.isEmpty() || seen.get(seen.size() - 1) != x) {
+                seen.add(x);
+            }
+        }
     }
 
     /**
@@ -127,6 +141,9 @@ public final class SelfTest {
         String only = System.getenv("SELFTEST_ONLY");
         if ("look".equals(only)) {
             testLook();
+            return;
+        } else if ("move".equals(only)) {
+            moveAlongWall();
             return;
         } else if ("search".equals(only)) {
             measureSearch();
@@ -360,12 +377,12 @@ public final class SelfTest {
         PaintingEntity last = place(new BlockPos(0, GROUND + 25, 0));
         look(last.position().add(0, 0, 3), 180);
         for (boolean value : new boolean[]{true, false}) {
-            claimed = value;
+            claimed = entity -> value;
             int width = onServer(() -> {
-                receive(new Packets.EditPainting(1, last.getId(), Optional.empty(), style(2, 2, "", false, false), false));
+                receive(new Packets.EditPainting(1, last.getId(), last.block(), Optional.empty(), style(2, 2, "", false, false), false));
                 return last.state().style().width();
             });
-            claimed = false;
+            claimed = entity -> false;
             LOGGER.info("RESULT edit while {}: {}", value ? "protected" : "not protected", width == (value ? 1 : 2) ? "correct" : "WRONG");
         }
 
@@ -399,6 +416,7 @@ public final class SelfTest {
     private void testLook() throws Exception {
         showStyles();
         showMenus();
+        moveAlongWall();
         useChestBehind();
         measureSearch();
     }
@@ -504,7 +522,8 @@ public final class SelfTest {
                 && style.mirror() == PaintingStyle.Mirroring.HORIZONTAL && style.offsetX() == -3 ? "correct" : "WRONG " + style);
         screenshot("gui_style_changed");
 
-        // 2. The neighbor is one block away from the normal position, so the arrow has to stop there
+        // 2. The neighbor is one block away from the normal position, so the painting has to stop there and hangs on the next block
+        double start = painting.getX() - style.offsetX() / (double) PaintingStyle.STEPS;
         for (int i = 0; i < 25; i++) {
             press("\u2192");
             pause(100);
@@ -512,7 +531,8 @@ public final class SelfTest {
         pause(1000);
         boolean free = onServer(() -> !painting.getBoundingBox().deflate(0.001).intersects(neighbor.getBoundingBox()));
         boolean same = onClient(() -> clientPainting(painting).state().equals(painting.state()));
-        LOGGER.info("RESULT moving against a neighbor: {}, offset {}", free && same && painting.state().style().offsetX() == PaintingStyle.STEPS ? "correct" : "WRONG", painting.state().style().offsetX());
+        LOGGER.info("RESULT moving against a neighbor: {}, {} blocks, hangs on {}", free && same && painting.getX() == start + 1 &&
+                painting.getPos().getX() == 1 ? "correct" : "WRONG", painting.getX() - start, painting.getPos());
         screenshot("gui_style_neighbor");
 
         // 3. Choose blocks
@@ -544,6 +564,58 @@ public final class SelfTest {
         onServer(() -> {
             painting.discard();
             neighbor.discard();
+            return null;
+        });
+    }
+
+    /**
+     * Move a painting over several blocks with the menu, faster than the server answers
+     */
+    private void moveAlongWall() throws Exception {
+        PaintingEntity painting = show(new BlockPos(0, GROUND + 8, 0), Direction.SOUTH, Direction.UP, Artwork.BLANK, style(3, 2, PaintingStyle.FRAMES.get(0), false, false));
+        double start = painting.getX();
+        look(new Vec3(2, GROUND + 8.5, 5), 180);
+        onClient(() -> {
+            PaintingClient.openMenu(clientPainting(painting));
+            return null;
+        });
+        press("vividpaintings.gui.style");
+
+        // 1. The painting must never jump back, although it gets another block several times
+        onClient(() -> {
+            seen.clear();
+            watched = painting;
+            return null;
+        });
+        for (int i = 0; i < 100; i++) {
+            press("\u2192");
+            pause(20);
+        }
+        pause(1000);
+        watched = null;
+        boolean forward = onClient(() -> seen.stream().sorted().toList().equals(seen));
+        boolean same = onClient(() -> clientPainting(painting).state().equals(painting.state()) && clientPainting(painting).block().equals(painting.block()));
+        LOGGER.info("RESULT moving over several blocks: {}, {} blocks, hangs on {}, seen at {} positions", painting.getX() == start + 100 / 16.0 &&
+                painting.getPos().getX() == 6 && forward && same ? "correct" : "WRONG", painting.getX() - start, painting.getPos(), onClient(seen::size));
+        screenshot("gui_style_moved");
+
+        // 2. Line it up with the blocks again
+        press("4, 0");
+        pause(500);
+        LOGGER.info("RESULT lining up: {}", painting.getX() == start + 6 && painting.state().style().offsetX() == 0 ? "correct" : "WRONG");
+
+        // 3. The land of someone else begins after the next half block
+        claimed = entity -> entity.blockPosition().getX() >= 7;
+        for (int i = 0; i < 12; i++) {
+            press("\u2192");
+            pause(150);
+        }
+        pause(500);
+        claimed = entity -> false;
+        LOGGER.info("RESULT moving into protected land: {}", painting.blockPosition().getX() == 6 && painting.getX() > start + 6.4 ? "correct" : "WRONG");
+        closeScreen();
+        onServer(() -> {
+            painting.discard();
             return null;
         });
     }

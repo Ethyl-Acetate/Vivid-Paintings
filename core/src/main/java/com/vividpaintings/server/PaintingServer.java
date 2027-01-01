@@ -9,6 +9,7 @@ import com.vividpaintings.network.Packets;
 import com.vividpaintings.network.Protocol;
 import com.vividpaintings.painting.Artwork;
 import com.vividpaintings.painting.GalleryEntry;
+import com.vividpaintings.painting.PaintingShape;
 import com.vividpaintings.painting.PaintingState;
 import com.vividpaintings.painting.PaintingStyle;
 
@@ -24,6 +25,9 @@ import java.util.UUID;
  * Must only be used on the main thread of the server
  */
 public final class PaintingServer {
+    // The largest offset that a player can ask for, in steps. This only keeps the numbers small, the real limit is the reach
+    private static final int MAX_MOVE = 2 * PaintingStyle.MAX_OFFSET;
+
     private static PaintingServer instance;
 
     private final ServerPlatform platform;
@@ -299,25 +303,49 @@ public final class PaintingServer {
             return;
         }
 
-        // 2. Find a place for the new look, without any search if the player chose the exact position
+        // 2. The offset belongs to the block the client knows, but the painting could already hang on another one
         PaintingState previous = painting.state();
-        Artwork artwork = entry != null ? entry.artwork() : previous.artwork();
-        int maxSteps = Config.server().maxAvoidBlocks * PaintingStyle.STEPS;
-        PaintingState placed = SpaceFinder.find(painting, previous.withData(previous.data().withArtwork(artwork).withStyle(edit.style())),
-                edit.exact() ? 0 : maxSteps);
-        if (placed == null) {
-            user.showError("no_space");
-            // At least show the new image in the old size, this can also fail as it can have another shape
-            if (entry != null) {
-                placed = SpaceFinder.find(painting, previous.withArtwork(artwork), maxSteps);
-            }
+        long offsetX = edit.style().offsetX() + painting.block().distanceTo(edit.block(), previous.right()) * PaintingStyle.STEPS;
+        long offsetY = edit.style().offsetY() + painting.block().distanceTo(edit.block(), previous.top()) * PaintingStyle.STEPS;
+        if (Math.max(Math.abs(offsetX), Math.abs(offsetY)) > MAX_MOVE) {
+            user.showError("too_far");
+            answer(user, edit, painting);
+            return;
         }
 
-        // 3. Change the painting
-        if (placed != null) {
-            painting.setState(placed);
+        // 3. Find a place for the new look, without any search if the player chose the exact position
+        Artwork artwork = entry != null ? entry.artwork() : previous.artwork();
+        int maxSteps = Config.server().maxAvoidBlocks * PaintingStyle.STEPS;
+        PaintingState wanted = previous.withData(previous.data().withArtwork(artwork).withStyle(edit.style()));
+        String error = place(painting, wanted, (int) offsetX, (int) offsetY, edit.exact() ? 0 : maxSteps);
+        if (error != null) {
+            user.showError(error);
+            // At least show the new image in the old size, this can also fail as it can have another shape
+            if (entry != null) {
+                place(painting, previous.withArtwork(artwork), previous.style().offsetX(), previous.style().offsetY(), maxSteps);
+            }
         }
         answer(user, edit, painting);
+    }
+
+    /**
+     * A helper function to change a painting if there is a place for it
+     * @return the name of the error, null if it worked
+     */
+    private static String place(WorldPainting painting, PaintingState wanted, int offsetX, int offsetY, int maxSteps) {
+        SpaceFinder.Result result = SpaceFinder.find(painting, wanted, offsetX, offsetY, maxSteps);
+        SpaceFinder.Place place = result.place();
+        if (place == null) return result.error();
+
+        // Without any limits a painting could be moved around the whole world, also into the land of other players
+        PaintingShape shape = PaintingShape.of(place.state(), place.block());
+        boolean moved = !place.block().equals(painting.block()) || !shape.isSame(PaintingShape.of(painting.state(), painting.block()));
+        if (moved) {
+            if (!painting.isReachable(shape)) return "too_far";
+            if (!painting.isAllowedAt(place.block(), place.state())) return "protected";
+        }
+        painting.place(place.block(), place.state());
+        return null;
     }
 
     /**
@@ -325,6 +353,6 @@ public final class PaintingServer {
      */
     private static void answer(User user, Packets.EditPainting edit, WorldPainting painting) {
         PaintingState state = painting.state();
-        user.send(Protocol.encode(new Packets.PaintingEdited(edit.id(), state.artwork(), state.style())));
+        user.send(Protocol.encode(new Packets.PaintingEdited(edit.id(), painting.block(), state.artwork(), state.style())));
     }
 }

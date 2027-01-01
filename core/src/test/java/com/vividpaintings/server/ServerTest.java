@@ -10,10 +10,12 @@ import com.vividpaintings.network.Packets;
 import com.vividpaintings.network.Protocol;
 import com.vividpaintings.painting.Artwork;
 import com.vividpaintings.painting.GalleryEntry;
+import com.vividpaintings.painting.GridPos;
 import com.vividpaintings.painting.PaintingShape;
 import com.vividpaintings.painting.PaintingState;
 import com.vividpaintings.painting.PaintingStyle;
 import com.vividpaintings.painting.Side;
+import org.joml.Vector3d;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -37,6 +39,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -83,6 +86,10 @@ class ServerTest {
      */
     private static final class Painting implements WorldPainting {
         private PaintingState state = PaintingState.DEFAULT;
+        private GridPos block = new GridPos(0, 0, 0);
+        private Predicate<GridPos> walls = wall -> true;
+        private Predicate<GridPos> land = place -> true; // Where the player may build
+        private double reach = Double.MAX_VALUE; // From the starting point
         private final List<PaintingShape> others = new ArrayList<>();
         private boolean editable = true;
         private boolean claimed;
@@ -93,13 +100,19 @@ class ServerTest {
         }
 
         @Override
-        public void setState(PaintingState value) {
+        public GridPos block() {
+            return block;
+        }
+
+        @Override
+        public void place(GridPos newBlock, PaintingState value) {
+            block = newBlock;
             state = value;
         }
 
         @Override
-        public PaintingShape shapeOf(PaintingState other) {
-            return PaintingShape.of(other, 0, 0, 0);
+        public boolean isWall(GridPos wall) {
+            return walls.test(wall);
         }
 
         @Override
@@ -108,7 +121,8 @@ class ServerTest {
         }
 
         private static boolean overlap(PaintingShape a, PaintingShape b) {
-            return a.minX() < b.maxX() - 1e-3 && b.minX() < a.maxX() - 1e-3 && a.minY() < b.maxY() - 1e-3 && b.minY() < a.maxY() - 1e-3;
+            return a.minX() < b.maxX() - 1e-3 && b.minX() < a.maxX() - 1e-3 && a.minY() < b.maxY() - 1e-3 && b.minY() < a.maxY() - 1e-3 &&
+                   a.minZ() < b.maxZ() - 1e-3 && b.minZ() < a.maxZ() - 1e-3;
         }
 
         /**
@@ -120,10 +134,10 @@ class ServerTest {
         }
 
         /**
-         * Check whether the painting covers another one
+         * Go back to the starting point
          */
-        private boolean isBlocked() {
-            return !neighbors(shapeOf(state)).isEmpty();
+        private void reset() {
+            place(new GridPos(0, 0, 0), state.withStyle(PaintingStyle.DEFAULT));
         }
 
         @Override
@@ -134,6 +148,16 @@ class ServerTest {
         @Override
         public boolean isAllowedByOtherMods() {
             return !claimed;
+        }
+
+        @Override
+        public boolean isReachable(PaintingShape shape) {
+            return shape.isInReach(0.5, 0.5, 0.5, reach);
+        }
+
+        @Override
+        public boolean isAllowedAt(GridPos place, PaintingState value) {
+            return land.test(place);
         }
     }
 
@@ -632,17 +656,17 @@ class ServerTest {
         PaintingStyle style = PaintingStyle.DEFAULT.withSize(3, 3);
 
         // Images of others that are hidden
-        bob.say(new Packets.EditPainting(5, 7, Optional.of(hidden.id()), style, false));
+        bob.say(new Packets.EditPainting(5, 7, painting.block, Optional.of(hidden.id()), style, false));
         assertEquals(PaintingState.DEFAULT, painting.state);
 
         // Land of someone else
         painting.claimed = true;
-        bob.say(new Packets.EditPainting(5, 7, Optional.of(visible.id()), style, false));
+        bob.say(new Packets.EditPainting(5, 7, painting.block, Optional.of(visible.id()), style, false));
         assertEquals(PaintingState.DEFAULT, painting.state);
         assertEquals(List.of("protected"), bob.errors);
         painting.claimed = false;
         painting.editable = false;
-        bob.say(new Packets.EditPainting(5, 7, Optional.of(visible.id()), style, false));
+        bob.say(new Packets.EditPainting(5, 7, painting.block, Optional.of(visible.id()), style, false));
         assertEquals(PaintingState.DEFAULT, painting.state);
         painting.editable = true;
 
@@ -653,14 +677,14 @@ class ServerTest {
             }
         }
         bob.received.clear();
-        bob.say(new Packets.EditPainting(5, 7, Optional.of(visible.id()), style, false));
+        bob.say(new Packets.EditPainting(5, 7, painting.block, Optional.of(visible.id()), style, false));
         assertEquals(visible.artwork(), painting.state.artwork());
         assertEquals(PaintingStyle.DEFAULT, painting.state.style());
-        assertEquals(List.of(new Packets.PaintingEdited(5, visible.artwork(), PaintingStyle.DEFAULT)), bob.received);
+        assertEquals(List.of(new Packets.PaintingEdited(5, painting.block, visible.artwork(), PaintingStyle.DEFAULT)), bob.received);
         assertEquals("no_space", bob.errors.get(bob.errors.size() - 1));
 
         painting.others.clear();
-        bob.say(new Packets.EditPainting(5, 7, Optional.empty(), style, false));
+        bob.say(new Packets.EditPainting(5, 7, painting.block, Optional.empty(), style, false));
         assertEquals(visible.artwork(), painting.state.artwork());
         assertEquals(style, painting.state.style());
     }
@@ -675,67 +699,206 @@ class ServerTest {
         painting.state = PaintingState.DEFAULT.withDirection(Side.SOUTH, Side.NORTH);
         player.paintings.put(1, painting);
 
-        // 1. There is a painting directly on the right, so it has to grow to the left
+        // 1. There is a painting directly on the right, so it has to grow to the left. Then its center is at another block
         painting.addOther(1, 0, 1, 1);
         PaintingStyle wanted = PaintingStyle.DEFAULT.withSize(3, 1);
-        player.say(new Packets.EditPainting(1, 1, Optional.empty(), wanted, false));
-        assertEquals(wanted.withOffset(-16, 0), painting.state.style());
-        assertEquals(new Packets.PaintingEdited(1, Artwork.BLANK, painting.state.style()), player.find(Packets.PaintingEdited.class));
+        player.say(new Packets.EditPainting(1, 1, painting.block, Optional.empty(), wanted, false));
+        assertEquals(wanted, painting.state.style());
+        assertEquals(new GridPos(-1, 0, 0), painting.block);
+        assertEquals(new Packets.PaintingEdited(1, painting.block, Artwork.BLANK, wanted), player.find(Packets.PaintingEdited.class));
 
-        // 2. It can also go around a corner, but it does not move farther than needed
+        // 2. There is no space between two paintings, but above them
         painting.addOther(-1, 0, 1, 1);
-        painting.state = painting.state.withStyle(PaintingStyle.DEFAULT);
-        player.say(new Packets.EditPainting(2, 1, Optional.empty(), wanted, false));
+        painting.reset();
+        player.say(new Packets.EditPainting(2, 1, painting.block, Optional.empty(), wanted, false));
+        assertEquals(wanted, painting.state.style());
+        assertEquals(1, Math.abs(painting.block.y()));
+
+        // 3. Unless there is no wall
+        painting.reset();
+        painting.walls = block -> block.y() == 0;
+        player.say(new Packets.EditPainting(3, 1, painting.block, Optional.empty(), wanted, false));
         assertEquals(PaintingStyle.DEFAULT, painting.state.style());
         assertEquals(List.of("no_space"), player.errors);
-        player.say(new Packets.EditPainting(3, 1, Optional.empty(), PaintingStyle.DEFAULT.withSize(1, 3), false));
-        assertEquals(PaintingStyle.DEFAULT.withSize(1, 3), painting.state.style());
 
-        // 3. A player who moves it by hand gets exactly this position or nothing
-        painting.state = painting.state.withStyle(PaintingStyle.DEFAULT);
-        player.say(new Packets.EditPainting(4, 1, Optional.empty(), PaintingStyle.DEFAULT.withOffset(1, 0), true));
+        // 4. A player who moves it by hand gets exactly this position or nothing
+        player.say(new Packets.EditPainting(4, 1, painting.block, Optional.empty(), PaintingStyle.DEFAULT.withOffset(1, 0), true));
         assertEquals(PaintingStyle.DEFAULT, painting.state.style());
-        player.say(new Packets.EditPainting(5, 1, Optional.empty(), PaintingStyle.DEFAULT.withOffset(0, 1), true));
+        player.say(new Packets.EditPainting(5, 1, painting.block, Optional.empty(), PaintingStyle.DEFAULT.withOffset(0, 1), true));
         assertEquals(PaintingStyle.DEFAULT.withOffset(0, 1), painting.state.style());
     }
 
     /**
-     * Compare the result with a simple search through all positions
+     * A painting can be moved along the whole wall, it always hangs on the solid block that is closest to its center
      */
     @Test
-    void closestSpaceIsFound() {
+    void movedPaintingsHangOnOtherBlocks() {
+        Player player = new Player("Alice");
+        Painting painting = new Painting();
+        painting.state = PaintingState.DEFAULT.withDirection(Side.SOUTH, Side.NORTH);
+        player.paintings.put(1, painting);
+        // There is a window in the wall, and it ends after some blocks
+        painting.walls = block -> block.z() == -1 && block.x() <= 10 && block.x() != 5 && block.x() != 6;
+
+        // 1. Move it step by step. The client still uses the first block for its offsets, as if all answers were late
+        GridPos start = painting.block;
+        for (int i = 1; i <= 10 * 16 + 15; i++) {
+            PaintingShape before = PaintingShape.of(painting.state, painting.block);
+            time += 1_000_000_000L;
+            player.say(new Packets.EditPainting(i, 1, start, Optional.empty(), PaintingStyle.DEFAULT.withOffset(i, 0), true));
+
+            PaintingShape after = PaintingShape.of(painting.state, painting.block);
+            double x = i / 16.0;
+            // Completely in front of the window, so it stays where it was. Then it can only jump over it
+            boolean window = x > 5 - 1 / 16.0 && x < 6 + 1 / 16.0;
+            assertTrue(after.isSame(window ? before : before.moved(Side.EAST, x + 0.5 - before.center().x)), "Wrong place after " + i + " steps");
+            if (window) continue;
+
+            int expected = Math.min(10, (int) Math.ceil(x - 0.5));
+            if (expected == 5 || expected == 6) {
+                expected = x < 5.5 ? 4 : 7;
+            }
+            assertEquals(new GridPos(expected, 0, 0), painting.block, "Wrong block after " + i + " steps");
+        }
+        assertEquals(Set.of("no_wall"), new HashSet<>(player.errors));
+
+        // 2. This is the end of the wall
+        player.errors.clear();
+        player.say(new Packets.EditPainting(1, 1, painting.block, Optional.empty(), painting.state.style().withOffset(16, 0), true));
+        assertEquals(List.of("no_wall"), player.errors);
+        assertEquals(15, painting.state.style().offsetX());
+
+        // 3. Changing anything else does not choose a block again, even if the current one is already gone
+        painting.walls = block -> false;
+        PaintingStyle glowing = painting.state.style().withGlow(PaintingStyle.Glow.IMAGE);
+        player.say(new Packets.EditPainting(1, 1, painting.block, Optional.empty(), glowing, false));
+        assertEquals(glowing, painting.state.style());
+        assertEquals(new GridPos(10, 0, 0), painting.block);
+    }
+
+    /**
+     * Nobody can move a painting to a place where they could not hang it up
+     */
+    @Test
+    void paintingsStayAwayFromForeignLand() {
+        Player player = new Player("Mallory");
+        Painting painting = new Painting();
+        painting.state = PaintingState.DEFAULT.withDirection(Side.SOUTH, Side.NORTH);
+        player.paintings.put(1, painting);
+        painting.land = block -> block.x() < 2;
+        painting.reach = 5;
+
+        // 1. One step at a time, the center must not leave the land
+        for (int i = 1; i <= 40; i++) {
+            time += 1_000_000_000L;
+            player.say(new Packets.EditPainting(i, 1, new GridPos(0, 0, 0), Optional.empty(), PaintingStyle.DEFAULT.withOffset(i, 0), true));
+        }
+        assertEquals(new GridPos(1, 0, 0), painting.block);
+        assertEquals(PaintingStyle.DEFAULT.withOffset(8, 0), painting.state.style());
+        assertEquals(Set.of("protected"), new HashSet<>(player.errors));
+
+        // 2. Over the foreign land, or to any position with a forged packet
+        PaintingState before = painting.state;
+        player.errors.clear();
+        painting.land = block -> block.x() != 3;
+        for (GridPos block : new GridPos[]{new GridPos(7, 0, 0), new GridPos(30_000_000, 0, 0), new GridPos(Integer.MIN_VALUE, Integer.MAX_VALUE, 0)}) {
+            time += 1_000_000_000L;
+            player.say(new Packets.EditPainting(1, 1, block, Optional.empty(), PaintingStyle.DEFAULT, true));
+        }
+        assertEquals(List.of("too_far", "too_far", "too_far"), player.errors);
+        assertEquals(before, painting.state);
+        assertEquals(new GridPos(1, 0, 0), painting.block);
+    }
+
+    /**
+     * Compare the result with a simple search through all positions, in front of walls with many holes
+     */
+    @Test
+    void closestPlaceIsFound() {
         Random random = new Random(5);
         int moved = 0;
-        for (int i = 0; i < 300; i++) {
+        int failed = 0;
+        for (int i = 0; i < 400; i++) {
+            // 1. Create a random situation, also on the floor and with images that do not fill whole blocks
+            Side facing = random.nextBoolean() ? Side.SOUTH : Side.UP;
             Painting painting = new Painting();
-            painting.state = PaintingState.DEFAULT.withDirection(Side.SOUTH, Side.NORTH);
-            for (int j = 0; j < 4; j++) {
-                painting.addOther(random.nextInt(9) - 4, random.nextInt(9) - 4, 1 + random.nextInt(2), 1 + random.nextInt(2));
+            painting.block = new GridPos(3, -60, -7);
+            Artwork artwork = new Artwork(Hash.of(new byte[1]), "", 1 + random.nextInt(300), 1 + random.nextInt(300), false);
+            painting.state = PaintingState.DEFAULT.withDirection(facing, Side.EAST).withArtwork(artwork);
+            Side right = painting.state.right();
+            Side top = painting.state.top();
+            for (int j = 0; j < 3; j++) {
+                GridPos block = painting.block.move(right, random.nextInt(9) - 4).move(top, random.nextInt(9) - 4);
+                painting.others.add(PaintingShape.of(painting.state.withStyle(PaintingStyle.DEFAULT.withSize(1 + random.nextInt(2), 1 + random.nextInt(2))), block));
             }
-            PaintingState wanted = painting.state.withStyle(PaintingStyle.DEFAULT.withSize(1 + random.nextInt(4), 1 + random.nextInt(4)));
-            PaintingState found = SpaceFinder.find(painting, wanted, 32);
+            Set<GridPos> walls = new HashSet<>();
+            for (int j = 0; j < 12; j++) {
+                walls.add(painting.block.move(facing, -1).move(right, random.nextInt(9) - 4).move(top, random.nextInt(9) - 4));
+            }
+            painting.walls = walls::contains;
+            PaintingState wanted = painting.state.withStyle(PaintingStyle.DEFAULT.withSize(1 + random.nextInt(4), 1 + random.nextInt(4)).withFrame(""));
+            int offsetX = random.nextInt(33) - 16;
+            int offsetY = random.nextInt(33) - 16;
+            int max = 24;
 
+            // 2. Try everything
+            PaintingShape shape = PaintingShape.of(wanted, painting.block).moved(right, offsetX / 16.0).moved(top, offsetY / 16.0);
             int best = Integer.MAX_VALUE;
-            for (int x = -32; x <= 32; x++) {
-                for (int y = -32; y <= 32; y++) {
-                    PaintingStyle style = wanted.style().withOffset(x, y);
-                    painting.state = wanted.withStyle(style);
-                    if (painting.state.style().equals(style) && !painting.isBlocked()) {
+            for (int x = -max; x <= max; x++) {
+                for (int y = -max; y <= max; y++) {
+                    PaintingShape place = shape.moved(right, x / 16.0).moved(top, y / 16.0);
+                    if (painting.neighbors(place).isEmpty() && walls.stream().anyMatch(wall -> covers(place, wall, right, top))) {
                         best = Math.min(best, x * x + y * y);
                     }
                 }
             }
+
+            // 3. Compare it
+            SpaceFinder.Place found = SpaceFinder.find(painting, wanted, offsetX, offsetY, max).place();
             if (found == null) {
                 assertEquals(Integer.MAX_VALUE, best);
+                failed++;
                 continue;
             }
-            int x = found.style().offsetX();
-            int y = found.style().offsetY();
-            assertEquals(best, x * x + y * y);
+            PaintingShape place = PaintingShape.of(found.state(), found.block());
+            double distance = place.center().distance(shape.center()) * 16;
+            assertEquals(best, distance * distance, 1e-3);
+            assertTrue(painting.neighbors(place).isEmpty());
             moved += best > 0 ? 1 : 0;
+
+            // 4. It has to hang on the closest block
+            GridPos chosen = found.block().move(facing, -1);
+            assertTrue(walls.contains(chosen) && covers(place, chosen, right, top));
+            for (GridPos wall : walls) {
+                if (covers(place, wall, right, top)) {
+                    assertTrue(distance(place, chosen, right, top) <= distance(place, wall, right, top) + 1e-3);
+                }
+            }
         }
         // Make sure that the test did test something
-        assertTrue(moved > 30, "Only " + moved + " were moved");
+        assertTrue(moved > 100 && failed > 5, moved + " were moved and " + failed + " failed");
+    }
+
+    /**
+     * Helper to check whether a painting covers enough of a block to hang on it
+     */
+    private static boolean covers(PaintingShape shape, GridPos block, Side right, Side top) {
+        for (Side side : new Side[]{right, top}) {
+            double size = 2 * Math.abs(shape.half().dot(side.vector()));
+            double distance = Math.abs(centerOf(block).sub(shape.center()).dot(side.vector()));
+            double overlap = Math.min(size, Math.min(1, (size + 1) / 2 - distance));
+            if (overlap < Math.min(1 / 16.0, size / 2) - 1e-6) return false;
+        }
+        return true;
+    }
+
+    private static double distance(PaintingShape shape, GridPos block, Side right, Side top) {
+        Vector3d distance = centerOf(block).sub(shape.center());
+        return Math.hypot(distance.dot(right.vector()), distance.dot(top.vector()));
+    }
+
+    private static Vector3d centerOf(GridPos block) {
+        return new Vector3d(block.x() + 0.5, block.y() + 0.5, block.z() + 0.5);
     }
 
     @Test
@@ -746,7 +909,7 @@ class ServerTest {
         int changes = 0;
         for (int i = 0; i < 1000; i++) {
             painting.state = PaintingState.DEFAULT;
-            player.say(new Packets.EditPainting(5, 1, Optional.empty(), PaintingStyle.DEFAULT.withSize(2, 2), false));
+            player.say(new Packets.EditPainting(5, 1, painting.block, Optional.empty(), PaintingStyle.DEFAULT.withSize(2, 2), false));
             changes += painting.state == PaintingState.DEFAULT ? 0 : 1;
         }
         assertEquals(30, changes);
@@ -764,7 +927,7 @@ class ServerTest {
         time += 10_000_000_000L;
         for (int i = 0; i < 200; i++) {
             painting.state = PaintingState.DEFAULT;
-            player.say(new Packets.EditPainting(5, 1, Optional.empty(), PaintingStyle.DEFAULT.withSize(2, 2), false));
+            player.say(new Packets.EditPainting(5, 1, painting.block, Optional.empty(), PaintingStyle.DEFAULT.withSize(2, 2), false));
             assertEquals(2, painting.state.style().width());
             time += 100_000_000;
         }

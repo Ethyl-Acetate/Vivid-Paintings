@@ -5,6 +5,7 @@ import com.vividpaintings.Content;
 import com.vividpaintings.client.ClientPainting;
 import com.vividpaintings.client.GameClient;
 import com.vividpaintings.client.PaintingClient;
+import com.vividpaintings.painting.GridPos;
 import com.vividpaintings.painting.Obstruction;
 import com.vividpaintings.painting.PaintingShape;
 import com.vividpaintings.painting.PaintingState;
@@ -39,6 +40,9 @@ import java.util.List;
 public class PaintingEntity extends BlockAttachedEntity implements ClientPainting {
     // Everything about the painting in the same form as it is saved
     private static final EntityDataAccessor<CompoundTag> STATE = SynchedEntityData.defineId(PaintingEntity.class, EntityDataSerializers.COMPOUND_TAG);
+
+    // The same as `pos`, sent together with `STATE`. Otherwise the painting could jump for a moment when it gets another block
+    private static final EntityDataAccessor<BlockPos> BLOCK = SynchedEntityData.defineId(PaintingEntity.class, EntityDataSerializers.BLOCK_POS);
 
     // The content of `STATE`, so it does not have to be read again in each frame
     private PaintingState state = PaintingState.DEFAULT;
@@ -75,6 +79,7 @@ public class PaintingEntity extends BlockAttachedEntity implements ClientPaintin
     @Override
     protected void defineSynchedData(SynchedEntityData.Builder builder) {
         builder.define(STATE, new CompoundTag());
+        builder.define(BLOCK, BlockPos.ZERO);
     }
 
     @Override
@@ -83,7 +88,26 @@ public class PaintingEntity extends BlockAttachedEntity implements ClientPaintin
         if (STATE.equals(accessor)) {
             state = PaintingState.load(NbtConverter.fromNbt(entityData.get(STATE)));
             recalculateBoundingBox();
+        } else if (BLOCK.equals(accessor) && level().isClientSide) {
+            pos = entityData.get(BLOCK);
+            recalculateBoundingBox();
         }
+    }
+
+    /**
+     * Ignores positions that are sent for all entities, as we send our own one
+     */
+    @Override
+    public void lerpTo(double x, double y, double z, float yaw, float pitch, int steps) {
+    }
+
+    @Override
+    public GridPos block() {
+        return new GridPos(pos.getX(), pos.getY(), pos.getZ());
+    }
+
+    public static BlockPos toBlockPos(GridPos block) {
+        return new BlockPos(block.x(), block.y(), block.z());
     }
 
     @Override
@@ -97,6 +121,17 @@ public class PaintingEntity extends BlockAttachedEntity implements ClientPaintin
     public void setState(PaintingState newState) {
         // This calls `onSyncedDataUpdated` if something really changed
         entityData.set(STATE, NbtConverter.toNbt(newState.save()));
+    }
+
+    /**
+     * Change the painting and the block it hangs on
+     * @param block The block in front of the wall
+     */
+    public void place(GridPos block, PaintingState newState) {
+        pos = toBlockPos(block);
+        setState(newState);
+        // Only needed if the state is still the same
+        recalculateBoundingBox();
     }
 
     @Override
@@ -121,9 +156,12 @@ public class PaintingEntity extends BlockAttachedEntity implements ClientPaintin
         // This is also called by the constructor of `Entity`, when nothing is set up yet
         if (pos == null || state == null) return;
 
-        PaintingShape shape = shapeOf(state);
+        if (!level().isClientSide) {
+            entityData.set(BLOCK, pos);
+        }
+        PaintingShape shape = shape();
         setPosRaw(shape.center().x, shape.center().y, shape.center().z);
-        setBoundingBox(toBox(shape));
+        setBoundingBox(boxOf(shape));
         // The size could have changed
         if (inLevel) {
             BigPaintings.of(level()).update(this, true);
@@ -141,13 +179,13 @@ public class PaintingEntity extends BlockAttachedEntity implements ClientPaintin
     }
 
     /**
-     * Get the place the painting would take up with another state
+     * Get the place the painting takes up
      */
-    public PaintingShape shapeOf(PaintingState otherState) {
-        return PaintingShape.of(otherState, pos.getX(), pos.getY(), pos.getZ());
+    public PaintingShape shape() {
+        return PaintingShape.of(state, block());
     }
 
-    private static AABB toBox(PaintingShape shape) {
+    public static AABB boxOf(PaintingShape shape) {
         return new AABB(shape.minX(), shape.minY(), shape.minZ(), shape.maxX(), shape.maxY(), shape.maxZ());
     }
 
@@ -156,7 +194,7 @@ public class PaintingEntity extends BlockAttachedEntity implements ClientPaintin
      */
     public List<PaintingEntity> neighbors(PaintingShape area) {
         // Paintings that only touch each other do not count
-        return level().getEntitiesOfClass(PaintingEntity.class, toBox(area).deflate(1.0E-3),
+        return level().getEntitiesOfClass(PaintingEntity.class, boxOf(area).deflate(1.0E-3),
                 other -> other != this && other.getFacing() == getFacing());
     }
 
@@ -179,17 +217,23 @@ public class PaintingEntity extends BlockAttachedEntity implements ClientPaintin
     @Override
     public boolean survives() {
         // Only the block it was attached to has to be solid, so big paintings can cover windows and gaps
-        BlockPos wall = pos.relative(getFacing().getOpposite());
-        BlockState state = level().getBlockState(wall);
-        if (!state.isSolid() && !DiodeBlock.isDiode(state)) return false;
+        if (!isWall(pos.relative(getFacing().getOpposite()))) return false;
 
         // It must not cover another painting on the same side
-        return neighbors(shapeOf(this.state)).isEmpty();
+        return neighbors(shape()).isEmpty();
+    }
+
+    /**
+     * Check whether a painting can hang on a block
+     */
+    public boolean isWall(BlockPos block) {
+        BlockState blockState = level().getBlockState(block);
+        return blockState.isSolid() || DiodeBlock.isDiode(blockState);
     }
 
     @Override
     public Obstruction obstruction() {
-        return Obstruction.of(shapeOf(state), (x, y, z) -> {
+        return Obstruction.of(shape(), (x, y, z) -> {
             BlockPos block = new BlockPos(x, y, z);
             BlockState blockState = level().getBlockState(block);
             if (blockState.isSolidRender(level(), block)) return Obstruction.FULL;

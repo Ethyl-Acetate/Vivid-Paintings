@@ -1,6 +1,7 @@
-// `SpaceFinder.java`: Looks for the closest place where a painting does not cover others
+// `SpaceFinder.java`: Looks for the closest place where a painting covers no others, and for the block it hangs on there
 package com.vividpaintings.server;
 
+import com.vividpaintings.painting.GridPos;
 import com.vividpaintings.painting.PaintingShape;
 import com.vividpaintings.painting.PaintingState;
 import com.vividpaintings.painting.PaintingStyle;
@@ -13,9 +14,29 @@ import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
 
+/**
+ * All positions are as seen by someone looking at the painting: `x` goes to the right and `y` to the top,
+ * both start at the center of the block that the painting hangs on right now
+ */
 final class SpaceFinder {
     // Paintings that overlap by less than this only touch each other, in blocks
     private static final double TOLERANCE = 1.0E-4;
+
+    /**
+     * A place that was found
+     * @param block The block in front of the one the painting hangs on
+     * @param state The painting with the right offset from this block
+     */
+    record Place(GridPos block, PaintingState state) {
+    }
+
+    /**
+     * The result of a search
+     * @param place Where the painting can hang, null if there is no such place
+     * @param error What is wrong with the place the player wanted, only used if there is no other one
+     */
+    record Result(Place place, String error) {
+    }
 
     /**
      * Another painting as seen from the one that needs a place, in blocks
@@ -34,21 +55,84 @@ final class SpaceFinder {
         }
     }
 
-    private SpaceFinder() {
+    private final WorldPainting painting;
+    private final PaintingState wanted; // Its offset is always 0
+    private final int offsetX;
+    private final int offsetY;
+    private final int maxSteps;
+
+    private final Side right;
+    private final Side top;
+    private final PaintingShape shape; // At the place the player wanted
+
+    // The center of the painting at this place
+    private final double centerX;
+    private final double centerY;
+
+    // The largest distance between the center and a block the painting can hang on
+    private final double reachX;
+    private final double reachY;
+
+    // All blocks the painting could hang on, the first one has the position (`firstX`, `firstY`)
+    private final int firstX;
+    private final int firstY;
+    private final boolean[][] walls;
+
+    /**
+     * Constructor
+     * <br>Looks at the blocks behind the painting, see `find` for the parameters
+     */
+    private SpaceFinder(WorldPainting painting, PaintingState state, int offsetX, int offsetY, int maxSteps) {
+        this.painting = painting;
+        this.wanted = state.withStyle(state.style().withOffset(0, 0));
+        this.offsetX = offsetX;
+        this.offsetY = offsetY;
+        this.maxSteps = maxSteps;
+        this.right = state.right();
+        this.top = state.top();
+
+        // 1. Get the place without any search. The offset can not be a part of the state yet, as it is limited there
+        GridPos block = painting.block();
+        this.shape = PaintingShape.of(wanted, block)
+                .moved(right, (double) offsetX / PaintingStyle.STEPS).moved(top, (double) offsetY / PaintingStyle.STEPS);
+        Vector3d center = new Vector3d(shape.center()).sub(block.x() + 0.5, block.y() + 0.5, block.z() + 0.5);
+        this.centerX = center.dot(right.vector());
+        this.centerY = center.dot(top.vector());
+        this.reachX = PaintingShape.reach(2 * Math.abs(shape.half().dot(right.vector())));
+        this.reachY = PaintingShape.reach(2 * Math.abs(shape.half().dot(top.vector())));
+
+        // 2. Find all blocks that are solid, also those that are only covered after moving the painting
+        double distance = (double) maxSteps / PaintingStyle.STEPS + TOLERANCE;
+        this.firstX = (int) Math.ceil(centerX - reachX - distance);
+        this.firstY = (int) Math.ceil(centerY - reachY - distance);
+        int lastX = (int) Math.floor(centerX + reachX + distance);
+        int lastY = (int) Math.floor(centerY + reachY + distance);
+        this.walls = new boolean[lastX - firstX + 1][lastY - firstY + 1];
+        for (int x = firstX; x <= lastX; x++) {
+            for (int y = firstY; y <= lastY; y++) {
+                walls[x - firstX][y - firstY] = painting.isWall(blockAt(x, y).move(state.facing().opposite(), 1));
+            }
+        }
     }
 
     /**
-     * Find the closest place with enough space
+     * Find the closest place with enough space and a block to hang on
      * @param painting The painting that is going to be changed
-     * @param wanted   How it should look, its offset is where the search starts
-     * @param maxSteps How far it can be moved in each direction, 0 to only check whether there is enough space
-     * @return         the same state with the right offset, null if there is no such place
+     * @param state    How it should look, its offset is ignored
+     * @param offsetX  Where the search starts, in steps from the block it hangs on right now. It can be any distance
+     * @param maxSteps How far it can be moved in each direction, 0 to only check this place
      */
-    static PaintingState find(WorldPainting painting, PaintingState wanted, int maxSteps) {
-        // 1. Get all paintings that could be in the way
-        PaintingShape shape = painting.shapeOf(wanted);
-        Side right = wanted.right();
-        Side top = wanted.top();
+    static Result find(WorldPainting painting, PaintingState state, int offsetX, int offsetY, int maxSteps) {
+        return new SpaceFinder(painting, state, offsetX, offsetY, maxSteps).search();
+    }
+
+    private Result search() {
+        // 1. Without any change of its shape the painting just stays where it is
+        if (shape.isSame(PaintingShape.of(painting.state(), painting.block()))) {
+            return new Result(placeAt(0, 0, 0, 0), null);
+        }
+
+        // 2. Get all paintings that could be in the way
         List<Obstacle> obstacles = new ArrayList<>();
         for (PaintingShape other : painting.neighbors(shape.grown(right, top, (double) maxSteps / PaintingStyle.STEPS))) {
             Vector3d distance = new Vector3d(other.center()).sub(shape.center());
@@ -57,12 +141,19 @@ final class SpaceFinder {
                     Math.abs(size.dot(right.vector())), Math.abs(size.dot(top.vector()))));
         }
 
-        // 2. In the closest place it is either not moved at all or it touches another painting, so only these positions are interesting
+        // 3. In the closest place it is either not moved at all, or it touches another painting,
+        // or it would lose its last block if it was moved any less. So only these positions are interesting
         Set<Integer> columns = new TreeSet<>(Set.of(0));
         Set<Integer> rows = new TreeSet<>(Set.of(0));
         for (Obstacle obstacle : obstacles) {
-            addEdges(columns, obstacle.x, obstacle.width, maxSteps);
-            addEdges(rows, obstacle.y, obstacle.height, maxSteps);
+            addOutside(columns, obstacle.x, obstacle.width);
+            addOutside(rows, obstacle.y, obstacle.height);
+        }
+        for (int i = 0; i < walls.length; i++) {
+            addInside(columns, firstX + i - centerX, reachX);
+        }
+        for (int i = 0; i < walls[0].length; i++) {
+            addInside(rows, firstY + i - centerY, reachY);
         }
         List<int[]> moves = new ArrayList<>();
         for (int x : columns) {
@@ -72,28 +163,86 @@ final class SpaceFinder {
         }
         moves.sort(Comparator.comparingInt(move -> move[0] * move[0] + move[1] * move[1]));
 
-        // 3. Take the first one that is free
+        // 4. Take the first one that is free
         for (int[] move : moves) {
-            if (obstacles.stream().anyMatch(obstacle -> obstacle.isHit(move[0], move[1]))) continue;
+            if (isHit(obstacles, move[0], move[1])) continue;
 
-            PaintingStyle style = wanted.style().withOffset(wanted.style().offsetX() + move[0], wanted.style().offsetY() + move[1]);
-            PaintingState moved = wanted.withStyle(style);
-            // The offset was limited if the painting would lose its block, then it is not where we wanted it to be
-            if (moved.style().equals(style)) return moved;
+            Place place = hangUp(move[0], move[1]);
+            if (place != null) return new Result(place, null);
         }
-        return null;
+        return new Result(null, isHit(obstacles, 0, 0) ? "no_space" : "no_wall");
+    }
+
+    private static boolean isHit(List<Obstacle> obstacles, int stepsX, int stepsY) {
+        for (Obstacle obstacle : obstacles) {
+            if (obstacle.isHit(stepsX, stepsY)) return true;
+        }
+        return false;
     }
 
     /**
-     * A helper function to add the two positions where a painting touches an obstacle
+     * A helper function to choose the block that the painting hangs on. It is the one that is closest to the center,
+     * so players can guess which one it is
+     * @return the painting at this place, null if there is no solid block behind it
      */
-    private static void addEdges(Set<Integer> positions, double distance, double size, int maxSteps) {
-        int before = (int) Math.floor((distance - size + TOLERANCE) * PaintingStyle.STEPS);
-        int after = (int) Math.ceil((distance + size - TOLERANCE) * PaintingStyle.STEPS);
-        for (int position : new int[]{before, after}) {
-            if (Math.abs(position) <= maxSteps) {
-                positions.add(position);
+    private Place hangUp(int stepsX, int stepsY) {
+        double x = centerX + (double) stepsX / PaintingStyle.STEPS;
+        double y = centerY + (double) stepsY / PaintingStyle.STEPS;
+        double closest = Double.MAX_VALUE;
+        int closestX = 0;
+        int closestY = 0;
+        for (int i = 0; i < walls.length; i++) {
+            for (int j = 0; j < walls[0].length; j++) {
+                double distanceX = Math.abs(firstX + i - x);
+                double distanceY = Math.abs(firstY + j - y);
+                if (!walls[i][j] || distanceX > reachX + PaintingShape.TOLERANCE || distanceY > reachY + PaintingShape.TOLERANCE) continue;
+
+                // If several blocks are equally close, the painting stays where it is
+                boolean current = firstX + i == 0 && firstY + j == 0;
+                double distance = distanceX * distanceX + distanceY * distanceY - (current ? TOLERANCE : 0);
+                if (distance < closest - TOLERANCE / 2) {
+                    closest = distance;
+                    closestX = firstX + i;
+                    closestY = firstY + j;
+                }
             }
+        }
+        return closest == Double.MAX_VALUE ? null : placeAt(closestX, closestY, stepsX, stepsY);
+    }
+
+    /**
+     * Helper to describe a place
+     * @param blockX The block the painting hangs on
+     * @param stepsX How far it is moved away from the place the player wanted
+     */
+    private Place placeAt(int blockX, int blockY, int stepsX, int stepsY) {
+        PaintingStyle style = wanted.style().withOffset(offsetX + stepsX - blockX * PaintingStyle.STEPS, offsetY + stepsY - blockY * PaintingStyle.STEPS);
+        return new Place(blockAt(blockX, blockY), wanted.withStyle(style));
+    }
+
+    private GridPos blockAt(int x, int y) {
+        return painting.block().move(right, x).move(top, y);
+    }
+
+    /**
+     * A helper function to add the two closest positions where the distance to something is not smaller than `size`
+     */
+    private void addOutside(Set<Integer> positions, double distance, double size) {
+        add(positions, Math.floor((distance - size + TOLERANCE) * PaintingStyle.STEPS));
+        add(positions, Math.ceil((distance + size - TOLERANCE) * PaintingStyle.STEPS));
+    }
+
+    /**
+     * A helper function to add the two farthest positions where the distance to something is not larger than `size`
+     */
+    private void addInside(Set<Integer> positions, double distance, double size) {
+        add(positions, Math.ceil((distance - size - PaintingShape.TOLERANCE) * PaintingStyle.STEPS));
+        add(positions, Math.floor((distance + size + PaintingShape.TOLERANCE) * PaintingStyle.STEPS));
+    }
+
+    private void add(Set<Integer> positions, double position) {
+        if (Math.abs(position) <= maxSteps) {
+            positions.add((int) position);
         }
     }
 }

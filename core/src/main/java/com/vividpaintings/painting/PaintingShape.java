@@ -12,6 +12,9 @@ public record PaintingShape(Vector3d center, Vector3d half) {
     // Thickness of the canvas in blocks
     public static final double THICKNESS = 1 / 16.0;
 
+    // Differences below this are only rounding errors, in blocks
+    public static final double TOLERANCE = 1.0E-6;
+
     /**
      * Calculate the place of a painting
      * @param x Position of the block in front of the wall, like the following two
@@ -29,6 +32,10 @@ public record PaintingShape(Vector3d center, Vector3d half) {
                 .fma(start(style.height()) + (double) style.offsetY() / PaintingStyle.STEPS, top);
         Vector3d half = new Vector3d().fma(layout.outerWidth() / 2, right).fma(layout.outerHeight() / 2, top).fma(THICKNESS / 2, normal);
         return new PaintingShape(center, half.absolute());
+    }
+
+    public static PaintingShape of(PaintingState state, GridPos block) {
+        return of(state, block.x(), block.y(), block.z());
     }
 
     /**
@@ -58,12 +65,33 @@ public record PaintingShape(Vector3d center, Vector3d half) {
      * @param size   The visible width or height
      */
     private static int limitOffset(int offset, int blocks, double size) {
-        // The largest distance between both centers where they still overlap by one step
-        double reach = size / 2 + 0.5 - 1.0 / PaintingStyle.STEPS;
-        // The normal position is always allowed, even if a very thin image only touches the block
-        int min = Math.min(0, (int) Math.ceil((-reach - start(blocks)) * PaintingStyle.STEPS));
-        int max = Math.max(0, (int) Math.floor((reach - start(blocks)) * PaintingStyle.STEPS));
+        int min = (int) Math.ceil((-reach(size) - start(blocks) - TOLERANCE) * PaintingStyle.STEPS);
+        int max = (int) Math.floor((reach(size) - start(blocks) + TOLERANCE) * PaintingStyle.STEPS);
         return Math.max(min, Math.min(max, offset));
+    }
+
+    /**
+     * Get the largest distance between the centers of a painting and a block where the painting can still hang on this block
+     * @param size The visible width or height
+     */
+    public static double reach(double size) {
+        // Both have to overlap by one step. Very thin images can not do that between two blocks, half of them is enough
+        return size / 2 + 0.5 - Math.min(1.0 / PaintingStyle.STEPS, size / 2);
+    }
+
+    /**
+     * Check whether a painting would look the same in the world if it had another shape
+     */
+    public boolean isSame(PaintingShape other) {
+        return center.distance(other.center) < TOLERANCE && half.distance(other.half) < TOLERANCE;
+    }
+
+    /**
+     * Get the same box at another place
+     * @param distance How far it is moved, in blocks
+     */
+    public PaintingShape moved(Side side, double distance) {
+        return new PaintingShape(new Vector3d(center).fma(distance, side.vector()), half);
     }
 
     /**

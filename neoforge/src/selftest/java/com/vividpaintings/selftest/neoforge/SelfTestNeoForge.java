@@ -24,7 +24,7 @@ public final class SelfTestNeoForge {
                     test.onFrame();
                 }
             });
-            NeoForge.EVENT_BUS.addListener(PlayerInteractEvent.EntityInteract.class, interact -> interact.setCanceled(SelfTest.claimed));
+            NeoForge.EVENT_BUS.addListener(PlayerInteractEvent.EntityInteract.class, interact -> interact.setCanceled(SelfTest.claimed.test(interact.getTarget())));
             test.start();
         }));
     }

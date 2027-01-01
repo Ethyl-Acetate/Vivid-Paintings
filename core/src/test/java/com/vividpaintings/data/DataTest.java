@@ -8,6 +8,7 @@ import com.vividpaintings.network.Packets;
 import com.vividpaintings.network.Protocol;
 import com.vividpaintings.painting.Artwork;
 import com.vividpaintings.painting.GalleryEntry;
+import com.vividpaintings.painting.GridPos;
 import com.vividpaintings.painting.PaintingData;
 import com.vividpaintings.painting.PaintingState;
 import com.vividpaintings.painting.PaintingStyle;
@@ -30,6 +31,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DataTest {
     private static final Artwork ARTWORK = new Artwork(Hash.of(new byte[1]), Hash.of(new byte[2]), 4000, 3000, true);
+
+    private static final GridPos BLOCK = new GridPos(-30_000_000, 319, 7);
 
     private static final PaintingStyle STYLE = new PaintingStyle(7, 3, PaintingStyle.Alignment.CROP, 3, PaintingStyle.Mirroring.VERTICAL, -50, 5,
             "minecraft:gold_block", "minecraft:stone", PaintingStyle.Glow.LIGHT, true, true, PaintingStyle.Filter.SMOOTH);
@@ -82,14 +85,14 @@ class DataTest {
         return List.of(new Packets.UploadStart(5, ARTWORK, "name", true, 3, 2, 100000, 500), new Packets.UploadCancel(),
                 new Packets.FileRequest(ARTWORK.hash(), true), new Packets.DownloadAck(7), new Packets.GalleryRequest("query", true, 3),
                 new Packets.GalleryEdit(new UUID(1, -1), Packets.GalleryEdit.Action.DELETE),
-                new Packets.EditPainting(1, -5, Optional.of(new UUID(8, 9)), STYLE, false), new Packets.EditPainting(2, 5, Optional.empty(), STYLE, true),
+                new Packets.EditPainting(1, -5, BLOCK, Optional.of(new UUID(8, 9)), STYLE, false), new Packets.EditPainting(2, 5, BLOCK, Optional.empty(), STYLE, true),
                 new Packets.AttackPainting(Integer.MAX_VALUE));
     }
 
     private static List<Packet> packetsToClient() {
         return List.of(new Packets.UploadProgress(5, 300), new Packets.UploadResult(5, Optional.of(ENTRY), ""),
                 new Packets.UploadResult(5, Optional.empty(), "quota"), new Packets.FileGone(ARTWORK.preview()),
-                new Packets.PaintingEdited(7, ARTWORK, STYLE),
+                new Packets.PaintingEdited(7, BLOCK, ARTWORK, STYLE),
                 new Packets.GalleryPage(List.of(ENTRY, ENTRY), 1, 2, true, false, new ImageLimits(8192, 50_000_000, 1 << 26)));
     }
 
@@ -133,7 +136,7 @@ class DataTest {
         // Claims to have 2 GB of data
         assertThrows(IOException.class, () -> Protocol.decode(new byte[]{1, -1, -1, -1, -1, 7}, true));
         PaintingStyle tooBig = STYLE.withSize(1000, 1);
-        byte[] forged = Protocol.encode(new Packets.EditPainting(1, 1, Optional.empty(), tooBig, false));
+        byte[] forged = Protocol.encode(new Packets.EditPainting(1, 1, BLOCK, Optional.empty(), tooBig, false));
         assertThrows(IOException.class, () -> Protocol.decode(forged, true));
     }
 

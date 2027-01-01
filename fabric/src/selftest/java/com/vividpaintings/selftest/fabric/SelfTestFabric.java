@@ -12,7 +12,7 @@ public final class SelfTestFabric implements ClientModInitializer {
     public void onInitializeClient() {
         SelfTest test = new SelfTest();
         WorldRenderEvents.END.register(context -> test.onFrame());
-        UseEntityCallback.EVENT.register((player, level, hand, entity, hit) -> SelfTest.claimed ? InteractionResult.FAIL : InteractionResult.PASS);
+        UseEntityCallback.EVENT.register((player, level, hand, entity, hit) -> SelfTest.claimed.test(entity) ? InteractionResult.FAIL : InteractionResult.PASS);
         test.start();
     }
 }

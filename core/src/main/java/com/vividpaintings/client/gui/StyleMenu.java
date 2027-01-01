@@ -6,8 +6,6 @@ import com.vividpaintings.painting.Artwork;
 import com.vividpaintings.painting.Obstruction;
 import com.vividpaintings.painting.PaintingStyle;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Locale;
 import java.util.function.Function;
 
@@ -30,17 +28,10 @@ public class StyleMenu extends Menu {
     private static final int CHECK_INTERVAL = 10;
 
     private final StyleEditor editor;
-    private final List<Arrow> arrows = new ArrayList<>();
     private MenuHost.Control resetButton;
     private Obstruction obstruction = Obstruction.NONE;
     private int checkTimer;
     private int blocksY; // Where the buttons for frame and background are
-
-    /**
-     * A button that moves the painting
-     */
-    private record Arrow(MenuHost.Control button, int x, int y) {
-    }
 
     StyleMenu(StyleEditor editor) {
         super(Text.of("style"), editor.painting());
@@ -87,13 +78,12 @@ public class StyleMenu extends Menu {
 
         // 3. The position
         y += ROW;
-        arrows.clear();
         addArrow(0, y, "\u2190", -1, 0);
         addArrow(1, y, "\u2192", 1, 0);
         addArrow(2, y, "\u2191", 0, 1);
         addArrow(3, y, "\u2193", 0, -1);
         int resetX = MARGIN + 4 * ROW;
-        resetButton = host.button(resetX, y, MARGIN + INNER - resetX, Text.of("offset", 0, 0), () -> move(-editor.offsetX(), -editor.offsetY()))
+        resetButton = host.button(resetX, y, MARGIN + INNER - resetX, Text.of("offset", 0, 0), () -> move(-editor.stepsX(), -editor.stepsY()))
                 .setHint(Text.of("offset_hint"));
         updatePosition();
 
@@ -140,8 +130,7 @@ public class StyleMenu extends Menu {
     }
 
     private void addArrow(int column, int y, String label, int stepsX, int stepsY) {
-        MenuHost.Control button = host.button(MARGIN + column * ROW, y, ROW - 2, Text.literal(label), () -> move(stepsX, stepsY));
-        arrows.add(new Arrow(button.setHint(Text.of("move_hint")), stepsX, stepsY));
+        host.button(MARGIN + column * ROW, y, ROW - 2, Text.literal(label), () -> move(stepsX, stepsY)).setHint(Text.of("move_hint"));
     }
 
     private void apply(PaintingStyle style) {
@@ -155,14 +144,11 @@ public class StyleMenu extends Menu {
     }
 
     /**
-     * Helper to update all buttons that depend on the position
+     * Helper to update the button that shows the position
      */
     private void updatePosition() {
-        for (Arrow arrow : arrows) {
-            arrow.button.setEnabled(editor.canMove(arrow.x, arrow.y));
-        }
-        resetButton.setLabel(Text.of("offset", editor.offsetX(), editor.offsetY()));
-        resetButton.setEnabled(editor.offsetX() != 0 || editor.offsetY() != 0);
+        resetButton.setLabel(Text.of("offset", editor.stepsX(), editor.stepsY()));
+        resetButton.setEnabled(editor.stepsX() != 0 || editor.stepsY() != 0);
     }
 
     @Override

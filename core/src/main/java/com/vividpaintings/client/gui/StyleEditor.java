@@ -7,6 +7,7 @@ import com.vividpaintings.client.PaintingClient;
 import com.vividpaintings.network.Packets;
 import com.vividpaintings.painting.Artwork;
 import com.vividpaintings.painting.GalleryEntry;
+import com.vividpaintings.painting.GridPos;
 import com.vividpaintings.painting.PaintingState;
 import com.vividpaintings.painting.PaintingStyle;
 
@@ -24,6 +25,9 @@ final class StyleEditor {
     private Artwork artwork;
     private PaintingStyle style; // What the player wants, its offset is the last one they chose on their own
 
+    // All offsets start at this block. The server can choose another one with each change
+    private GridPos block;
+
     // Where the painting really is. The server can move it to find enough space.
     // This is not stored in `style`, so the painting comes back when it gets smaller again
     private int offsetX;
@@ -37,6 +41,7 @@ final class StyleEditor {
         this.painting = painting;
         this.artwork = painting.state().artwork();
         this.style = painting.state().style();
+        this.block = painting.block();
         this.offsetX = style.offsetX();
         this.offsetY = style.offsetY();
     }
@@ -53,12 +58,23 @@ final class StyleEditor {
         return style;
     }
 
-    int offsetX() {
-        return offsetX;
+    /**
+     * Get the steps to the right from the closest position where the painting lines up with the blocks
+     */
+    int stepsX() {
+        return stepsFromGrid(offsetX);
     }
 
-    int offsetY() {
-        return offsetY;
+    int stepsY() {
+        return stepsFromGrid(offsetY);
+    }
+
+    /**
+     * Helper to get the distance to the closest multiple of a whole block
+     */
+    private static int stepsFromGrid(int offset) {
+        int half = PaintingStyle.STEPS / 2;
+        return half - Math.floorMod(half - offset, PaintingStyle.STEPS);
     }
 
     /**
@@ -91,28 +107,12 @@ final class StyleEditor {
      * @param y Steps to the top
      */
     void move(int x, int y) {
-        style = moved(x, y);
-        offsetX = style.offsetX();
-        offsetY = style.offsetY();
+        offsetX += x;
+        offsetY += y;
+        style = style.withOffset(offsetX, offsetY);
         exact = true;
         unsent = true;
         sendLater();
-    }
-
-    /**
-     * Check whether the painting can be moved that far without losing the block it hangs on
-     */
-    boolean canMove(int x, int y) {
-        PaintingStyle moved = moved(x, y);
-        return moved.offsetX() == offsetX + x && moved.offsetY() == offsetY + y;
-    }
-
-    /**
-     * A helper function to calculate the style after a movement, which stops when the painting would lose its block
-     */
-    private PaintingStyle moved(int x, int y) {
-        PaintingState state = painting.state();
-        return state.withData(state.data().withArtwork(artwork).withStyle(style.withOffset(offsetX + x, offsetY + y))).style();
     }
 
     /**
@@ -129,7 +129,7 @@ final class StyleEditor {
         sendTimer = SEND_INTERVAL;
         // Must not be negative
         lastId = lastId + 1 & Integer.MAX_VALUE;
-        PaintingClient.send(new Packets.EditPainting(lastId, painting.entityId(), entry, style, exact));
+        PaintingClient.send(new Packets.EditPainting(lastId, painting.entityId(), block, entry, style, exact));
     }
 
     /**
@@ -158,6 +158,14 @@ final class StyleEditor {
         // The player already changed something else, so there will be another answer
         if (unsent || result.id() != lastId) return false;
 
+        // 1. The painting can hang on another block now, this does not change where the player wanted it to be
+        PaintingState state = painting.state();
+        int blocksX = (int) result.block().distanceTo(block, state.right());
+        int blocksY = (int) result.block().distanceTo(block, state.top());
+        style = style.withOffset(style.offsetX() + blocksX * PaintingStyle.STEPS, style.offsetY() + blocksY * PaintingStyle.STEPS);
+        block = result.block();
+
+        // 2. Compare the rest
         offsetX = result.style().offsetX();
         offsetY = result.style().offsetY();
         boolean accepted = result.artwork().equals(artwork) && result.style().equals(style.withOffset(offsetX, offsetY));

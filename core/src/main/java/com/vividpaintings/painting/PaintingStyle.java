@@ -60,7 +60,7 @@ public record PaintingStyle(int width, int height, Alignment alignment, int rota
     public static final int STEPS = 16;
 
     // The largest offset in both directions. `PaintingShape` has a stricter limit, which depends on the size
-    private static final int MAX_OFFSET = MAX_SIZE * STEPS;
+    public static final int MAX_OFFSET = MAX_SIZE * STEPS;
 
     public static final PaintingStyle DEFAULT = new PaintingStyle(1, 1, Alignment.FIT, 0, Mirroring.NONE, 0, 0,
             FRAMES.get(0), CANVAS, Glow.OFF, false, false, Filter.DEFAULT);

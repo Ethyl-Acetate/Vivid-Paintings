@@ -7,6 +7,7 @@ import com.vividpaintings.image.Hash;
 import com.vividpaintings.image.ImageLimits;
 import com.vividpaintings.painting.Artwork;
 import com.vividpaintings.painting.GalleryEntry;
+import com.vividpaintings.painting.GridPos;
 import com.vividpaintings.painting.PaintingStyle;
 
 import java.util.List;
@@ -132,18 +133,21 @@ public final class Packets {
     /**
      * Changes a painting on the wall
      * @param id    Any number, it is repeated in the answer
+     * @param block Where the client believes the painting is, the offset of `style` starts at this block
      * @param entry The gallery entry to show, empty to keep the current image
      * @param exact Whether the player moved the painting to an exact position,
      *              otherwise the server can move it a bit if there is not enough space
      */
-    public record EditPainting(int id, int entity, Optional<UUID> entry, PaintingStyle style, boolean exact) implements Packet {
+    public record EditPainting(int id, int entity, GridPos block, Optional<UUID> entry, PaintingStyle style,
+                               boolean exact) implements Packet {
         static final Schema<EditPainting> SCHEMA = Schema.<EditPainting>builder()
                 .require("id", POSITIVE, EditPainting::id)
                 .require("entity", ENTITY, EditPainting::entity)
+                .require("block", GridPos.SCHEMA, EditPainting::block)
                 .require("entry", Type.optional(Type.uuid()), EditPainting::entry)
                 .require("style", PaintingStyle.SCHEMA, EditPainting::style)
                 .require("exact", Type.bool(), EditPainting::exact)
-                .build(v -> new EditPainting(v.next(), v.next(), v.next(), v.next(), v.next()));
+                .build(v -> new EditPainting(v.next(), v.next(), v.next(), v.next(), v.next(), v.next()));
     }
 
     /**
@@ -207,14 +211,16 @@ public final class Packets {
     /**
      * Tells how a painting looks after a player tried to change it.
      * The position can be different, and everything stays as it was if there is not enough space
-     * @param id The number of the change
+     * @param id    The number of the change
+     * @param block The block in front of the one it hangs on now
      */
-    public record PaintingEdited(int id, Artwork artwork, PaintingStyle style) implements Packet {
+    public record PaintingEdited(int id, GridPos block, Artwork artwork, PaintingStyle style) implements Packet {
         static final Schema<PaintingEdited> SCHEMA = Schema.<PaintingEdited>builder()
                 .require("id", POSITIVE, PaintingEdited::id)
+                .require("block", GridPos.SCHEMA, PaintingEdited::block)
                 .require("artwork", Artwork.SCHEMA, PaintingEdited::artwork)
                 .require("style", PaintingStyle.SCHEMA, PaintingEdited::style)
-                .build(v -> new PaintingEdited(v.next(), v.next(), v.next()));
+                .build(v -> new PaintingEdited(v.next(), v.next(), v.next(), v.next()));
     }
 
     /**
