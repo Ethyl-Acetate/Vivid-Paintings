@@ -200,7 +200,7 @@ final class GalleryTest {
                 GalleryEntry entry = uploaded.get(i % uploaded.size());
                 UUID owner = new UUID(5, i % 9);
                 PaintingServer.get().gallery().put(new GalleryEntry(new UUID(9, i), entry.artwork(), "Picture " + i, owner, "Player" + i % 9, false, false,
-                        4, 2, List.of("landscape", "month " + i % 12), i, entry.fileSize(), entry.previewSize()));
+                        4, 2, List.of("landscape", "month " + i % 12), i, entry.fileSize(), entry.previewSize(), ""));
             }
             return null;
         });
@@ -269,6 +269,33 @@ final class GalleryTest {
         GalleryEntry changed = test.onServer(() -> PaintingServer.get().gallery().get(entry.id()));
         check("changed information", changed.name().equals("A new name") && changed.tags().equals(List.of("sunset", "\u98CE\u666F")));
         test.closeScreen();
+
+        // 6. Change the tags of several pictures at once, the gallery still shows the own pictures
+        openGallery();
+        test.pause(500);
+        List<GalleryEntry> chosen = menu(GalleryMenu.class).content().entries().subList(0, 3);
+        test.press(GUI + "select");
+        for (int i = 0; i < 3; i++) {
+            selectCell(i);
+        }
+        test.settle();
+        test.screenshot("gallery_select");
+        test.press(GUI + "edit_tags_selected");
+        test.onClient(() -> {
+            List<EditBox> boxes = client.screen.children().stream().filter(EditBox.class::isInstance).map(EditBox.class::cast).toList();
+            boxes.get(0).setValue("Castle, a, b, c, d, e, f");
+            boxes.get(1).setValue("");
+            return null;
+        });
+        test.screenshot("gallery_edit_tags");
+        test.press(GUI + "edit_tags_apply");
+        test.pause(700);
+        test.screenshot("gallery_edit_tags_result");
+        // The first one already had two tags, so there is not enough space
+        List<List<String>> tags = test.onServer(() -> chosen.stream().map(old -> PaintingServer.get().gallery().get(old.id()).tags()).toList());
+        List<String> added = List.of("castle", "a", "b", "c", "d", "e", "f");
+        check("tags of several pictures", tags.equals(List.of(chosen.get(0).tags(), added, added)));
+        test.closeScreen();
     }
 
     /**
@@ -301,6 +328,17 @@ final class GalleryTest {
         if (!star) {
             test.waitUntil("menu of a picture", () -> PaintingClient.platform().menu() != menu);
         }
+    }
+
+    /**
+     * Click on a picture of the gallery with the left mouse button, see `clickCell`
+     */
+    private void selectCell(int index) throws Exception {
+        test.onClient(() -> {
+            int gridWidth = Math.min(client.screen.width - 40, 480);
+            int cell = (gridWidth - 20) / 6;
+            return client.screen.mouseClicked((client.screen.width - gridWidth) / 2.0 + index * (cell + 4) + cell / 2.0, 83, 0);
+        });
     }
 
     /**

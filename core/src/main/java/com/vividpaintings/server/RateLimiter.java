@@ -20,6 +20,7 @@ final class RateLimiter {
         FAVORITE(20, 5),
         EDIT_PAINTING(30, 12), // Sent repeatedly while moving a slider
         ATTACK(10, 10),
+        WAND(40, 20), // Sent for each step of the mouse wheel
         REPORT(5, 0.1),
         REVIEW(10, 4),
         CONFIG(10, 2);

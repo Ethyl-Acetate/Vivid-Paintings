@@ -30,6 +30,7 @@ public final class UploadBatch {
     private ImageLimits limits;
     private Compression compression = Compression.NONE;
     private boolean hidden;
+    private List<String> tags = Collections.emptyList();
     private Item active; // Null if nothing is running
     private boolean cancelled; // Whether the player stopped it, the active image might still wait for the server
     private int version;
@@ -154,8 +155,9 @@ public final class UploadBatch {
     /**
      * Start to upload all images that wait for it
      * @param newLimits What the server accepts
+     * @param newTags   The tags that all images get
      */
-    public void start(ImageLimits newLimits, Compression newCompression, boolean newHidden) {
+    public void start(ImageLimits newLimits, Compression newCompression, boolean newHidden, List<String> newTags) {
         if (isRunning()) return;
 
         // The server only accepts one image at a time
@@ -168,6 +170,7 @@ public final class UploadBatch {
         limits = newLimits;
         compression = newCompression;
         hidden = newHidden;
+        tags = newTags;
         next();
     }
 
@@ -184,7 +187,7 @@ public final class UploadBatch {
                 item.retries = 0;
             }
         }
-        start(limits, compression, hidden);
+        start(limits, compression, hidden, tags);
     }
 
     /**
@@ -315,7 +318,7 @@ public final class UploadBatch {
         int[] blocks = PaintingStyle.fitBlocks(prepared.artwork().width(), prepared.artwork().height(), side);
         item.state = State.UPLOADING;
         version++;
-        Uploader.upload(prepared, item.name, hidden, blocks[0], blocks[1], new Uploader.Listener() {
+        Uploader.upload(prepared, item.name, hidden, blocks[0], blocks[1], tags, new Uploader.Listener() {
             /**
              * Remember the new entry and continue with the next image
              */

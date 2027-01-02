@@ -21,6 +21,8 @@ public final class ConfigOption {
     // The settings of the server, in the order in which they are shown. Every one has an effect as soon as it changes
     public static final List<ConfigOption> SERVER = List.of(
             new ConfigOption(Config.Server.class, "reviewUploads"),
+            // More than this would match nearly everything
+            new ConfigOption(Config.Server.class, "bannedImageTolerance", 0, 20),
             new ConfigOption(Config.Server.class, "maxImageSide", 16, ImageLimits.MAX_SIDE),
             new ConfigOption(Config.Server.class, "maxMegapixels", 1, 1000),
             new ConfigOption(Config.Server.class, "maxFileMegabytes", 1, 1024),

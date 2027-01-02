@@ -15,6 +15,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.inventory.tooltip.TooltipComponent;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.TooltipFlag;
@@ -24,6 +25,7 @@ import net.minecraft.world.level.gameevent.GameEvent;
 
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 
 public class PaintingItem extends Item {
     public PaintingItem(Properties properties) {
@@ -59,6 +61,21 @@ public class PaintingItem extends Item {
     }
 
     /**
+     * Create a painting that is about to be placed, used by the server and for the preview on the client
+     * @param clicked    The block behind the painting
+     * @param side       The side of the block
+     * @param horizontal The direction the player looks to
+     */
+    public static PaintingEntity create(Level level, BlockPos clicked, Direction side, Direction horizontal, PaintingData data) {
+        // On the floor the top points away from the player, on the ceiling it points towards the player,
+        // both looks upright from where the player stands
+        Direction top = side == Direction.DOWN ? horizontal.getOpposite() : horizontal;
+        PaintingEntity painting = new PaintingEntity(level, clicked.relative(side), side, top);
+        painting.setState(painting.state().withData(data.asItem(true)));
+        return painting;
+    }
+
+    /**
      * Places the painting on the clicked side of a block, the player becomes its owner
      */
     @Override
@@ -72,15 +89,12 @@ public class PaintingItem extends Item {
         // Only the server knows whether there is a place for it, and it also tells the client to swing the arm
         if (level.isClientSide) return InteractionResult.CONSUME;
 
-        // 1. Create the painting. On the floor the top points away from the player, on the ceiling it points towards the player,
-        // both looks upright from where the player stands
-        Direction top = facing == Direction.DOWN ? context.getHorizontalDirection().getOpposite() : context.getHorizontalDirection();
-        PaintingEntity painting = new PaintingEntity(level, pos, facing, top);
-        PaintingData data = dataOf(stack).asItem(true);
+        // 1. Create the painting
+        PaintingEntity painting = create(level, context.getClickedPos(), facing, context.getHorizontalDirection(), dataOf(stack));
         if (player != null) {
-            data = data.withOwner(player.getUUID(), player.getGameProfile().getName());
+            PaintingData data = painting.state().data().withOwner(player.getUUID(), player.getGameProfile().getName());
+            painting.setState(painting.state().withData(data));
         }
-        painting.setState(painting.state().withData(data));
 
         // 2. Find a place for it, machines of other mods have no player who could be told about a problem
         boolean fits = player instanceof ServerPlayer serverPlayer && PaintingServer.get() != null ?
@@ -103,15 +117,29 @@ public class PaintingItem extends Item {
         PaintingData data = dataOf(stack);
         if (!data.artwork().isBlank()) {
             PaintingStyle style = data.style();
+            // Paintings from older versions do not know the name of their image
+            String name = data.slide(0).name();
+            if (!name.isEmpty()) {
+                lines.add(Component.literal(name));
+            }
+            if (data.slideCount() > 1) {
+                lines.add(text("gui.slide_count", data.slideCount()));
+            }
             lines.add(text("gui.pixels", data.artwork().width(), data.artwork().height()));
             lines.add(text("gui.size", style.width(), style.height()));
-            if (data.slideCount() > 1) {
-                lines.add(text("gui.image_count", data.slideCount()));
-            }
         }
         for (PaintingData.Upgrade upgrade : data.upgrades()) {
             lines.add(text("upgrade", text("upgrade." + upgrade.name().toLowerCase(Locale.ROOT))));
         }
+    }
+
+    /**
+     * Adds the first image to the tooltip
+     */
+    @Override
+    public Optional<TooltipComponent> getTooltipImage(ItemStack stack) {
+        PaintingData data = dataOf(stack);
+        return data.artwork().isBlank() ? Optional.empty() : Optional.of(new PaintingImage(data));
     }
 
     /**

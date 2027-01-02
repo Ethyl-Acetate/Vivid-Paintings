@@ -24,7 +24,7 @@ class SlideshowTest {
      * Helper to create an image
      */
     private static Slide slide(int number, int width, int height) {
-        return new Slide(new Artwork(Hash.of(new byte[number + 1]), "", width, height, false), new UUID(5, number), "Player" + number);
+        return new Slide(new Artwork(Hash.of(new byte[number + 1]), "", width, height, false), new UUID(5, number), "Player" + number, "");
     }
 
     /**
@@ -44,14 +44,14 @@ class SlideshowTest {
     @Test
     void slideshowsNeedTheUpgrade() {
         List<Slide> slides = slides(4);
-        PaintingData data = UPGRADED.withSlides(slides, Slideshow.Mode.SIGNAL, 30);
+        PaintingData data = UPGRADED.withSlides(slides, Slideshow.of(Slideshow.Mode.SIGNAL, 30));
         assertEquals(4, data.slideCount());
         assertEquals(slides, data.slides());
         assertEquals(slides.get(0).artwork(), data.artwork());
         assertEquals("Player0", data.uploaderName());
 
         // 1. Without the upgrade only the first image is left
-        PaintingData normal = PaintingData.DEFAULT.withSlides(slides, Slideshow.Mode.SIGNAL, 30);
+        PaintingData normal = PaintingData.DEFAULT.withSlides(slides, Slideshow.of(Slideshow.Mode.SIGNAL, 30));
         assertEquals(slides.subList(0, 1), normal.slides());
         assertEquals(Slideshow.NONE, normal.slideshow());
         // A save that was changed by hand
@@ -79,7 +79,7 @@ class SlideshowTest {
      */
     @Test
     void itemsKeepTheImages() throws Exception {
-        PaintingData data = UPGRADED.withSlides(slides(Slideshow.MAX_SLIDES), Slideshow.Mode.PULSE, 30).withOwner(new UUID(1, 2), "Alice");
+        PaintingData data = UPGRADED.withSlides(slides(Slideshow.MAX_SLIDES), Slideshow.of(Slideshow.Mode.PULSE, 30)).withOwner(new UUID(1, 2), "Alice");
         assertEquals(UPGRADED, data.asItem(false));
         assertEquals(data.slides(), data.asItem(true).slides());
         assertEquals(data, PaintingData.load(data.save()));
@@ -99,11 +99,11 @@ class SlideshowTest {
     @Test
     void imagesAreChecked() {
         List<Slide> slides = slides(40);
-        assertEquals(slides.subList(0, Slideshow.MAX_SLIDES), UPGRADED.withSlides(slides, Slideshow.Mode.TIMER, 1).slides());
-        slides.set(1, new Slide(Artwork.BLANK, Slide.NOBODY, ""));
-        assertEquals(slides.get(2), UPGRADED.withSlides(slides, Slideshow.Mode.TIMER, 1).slide(1));
+        assertEquals(slides.subList(0, Slideshow.MAX_SLIDES), UPGRADED.withSlides(slides, Slideshow.of(Slideshow.Mode.TIMER, 1)).slides());
+        slides.set(1, new Slide(Artwork.BLANK, Slide.NOBODY, "", ""));
+        assertEquals(slides.get(2), UPGRADED.withSlides(slides, Slideshow.of(Slideshow.Mode.TIMER, 1)).slide(1));
 
-        PaintingData data = UPGRADED.withSlides(slides(3), Slideshow.Mode.TIMER, 1);
+        PaintingData data = UPGRADED.withSlides(slides(3), Slideshow.of(Slideshow.Mode.TIMER, 1));
         assertEquals(slide(2, 300, 200), data.findSlide(slide(2, 1, 1).artwork().hash()));
         assertNull(data.findSlide(slide(3, 1, 1).artwork().hash()));
         assertNull(UPGRADED.findSlide(""));
@@ -116,20 +116,69 @@ class SlideshowTest {
      */
     @Test
     void timerDependsOnTheWorld() {
-        Slideshow slideshow = new Slideshow(slides(2), Slideshow.Mode.TIMER, 10);
+        PaintingData data = UPGRADED.withSlides(slides(3), Slideshow.of(Slideshow.Mode.TIMER, 10));
+        Slideshow slideshow = data.slideshow();
         assertEquals(3, slideshow.count());
         for (int time = 0; time < 100; time++) {
-            assertEquals(time / 10 % 3, slideshow.indexAt(time, 5));
-            assertEquals(time / 25 % 3, slideshow.indexAt(time, 25));
+            assertEquals(time / 10 % 3, data.slideAt(SlidePosition.START, time, 5));
+            assertEquals(time / 25 % 3, data.slideAt(SlidePosition.START, time, 25));
         }
-        assertEquals(2, slideshow.indexAt(-1, 5));
-        assertTrue(slideshow.indexAt(Long.MAX_VALUE, 1) < 3);
+        // Another mod could have set the time of the world to something strange
+        assertEquals(1, data.slideAt(SlidePosition.START, -Slideshow.MAX_DELAY, 5));
+        assertTrue(data.slideAt(SlidePosition.START, Long.MAX_VALUE, 1) < 3);
+
+        // Someone turned the page at 1000, a client whose clock is a bit late must not show the image before that
+        SlidePosition turned = new SlidePosition(1, 1000);
+        assertEquals(1, data.slideAt(turned, 990, 5));
+        assertEquals(1, data.slideAt(turned, 1009, 5));
+        assertEquals(2, data.slideAt(turned, 1010, 5));
+        assertEquals(0, data.slideAt(turned, 1020, 5));
 
         // The strength of a signal
         assertEquals(0, slideshow.indexFor(0));
         assertEquals(2, slideshow.indexFor(2));
         assertEquals(2, slideshow.indexFor(15));
         assertEquals(0, slideshow.indexFor(-5));
+    }
+
+    /**
+     * The random order only depends on the images, and a signal always chooses the same one
+     */
+    @Test
+    void randomOrderDependsOnTheImages() {
+        Slideshow timer = Slideshow.of(Slideshow.Mode.TIMER, 10).withShuffle(true);
+        PaintingData data = UPGRADED.withSlides(slides(8), timer);
+        // 1. Everyone calculates the same, also after the painting was loaded again or got another look
+        PaintingData loaded = PaintingData.load(data.save()).withStyle(PaintingStyle.DEFAULT.withSize(5, 5)).withOwner(new UUID(1, 2), "Alice");
+        List<Integer> order = new ArrayList<>();
+        for (int time = 0; time < 800; time += 10) {
+            order.add(data.slideAt(SlidePosition.START, time, 5));
+            assertEquals(order.get(order.size() - 1), loaded.slideAt(SlidePosition.START, time + 9, 5));
+        }
+
+        // 2. Other images have another order, this one is also different from the normal order
+        PaintingData other = UPGRADED.withSlides(slides(9).subList(1, 9), timer);
+        List<Integer> otherOrder = new ArrayList<>();
+        List<Integer> normalOrder = new ArrayList<>();
+        for (int i = 0; i < order.size(); i++) {
+            otherOrder.add(other.slideAt(SlidePosition.START, i * 10L, 5));
+            normalOrder.add(i % 8);
+        }
+        assertFalse(order.equals(otherOrder) || order.equals(normalOrder));
+
+        // 3. Looking for an image always finds the next time it is shown
+        for (int index = 0; index < 8; index++) {
+            long step = data.slideshow().findStep(index, 5, data.slideSeed());
+            assertTrue(step >= 5 && step < 5 + 16);
+            assertEquals(index, data.slideshow().indexOf(step, data.slideSeed()));
+        }
+
+        // 4. Signals
+        PaintingData signal = data.withSlides(data.slides(), timer.withMode(Slideshow.Mode.SIGNAL));
+        assertFalse(signal.slideshow().isShuffled());
+        for (int i = 0; i < 8; i++) {
+            assertEquals(i, signal.slideAt(new SlidePosition(i, 0), 1234, 5));
+        }
     }
 
     /**
@@ -156,7 +205,7 @@ class SlideshowTest {
         assertEquals(new PaintingLayout(4, 4, 4, 4, 0), PaintingLayout.of(wide, stretched).withImage(high, stretched));
 
         // 3. The area for clicks and for other paintings stays the same
-        PaintingState state = PaintingState.DEFAULT.withData(UPGRADED.withSlides(List.of(slide(0, 400, 200), slide(1, 100, 200)), Slideshow.Mode.TIMER, 1)
+        PaintingState state = PaintingState.DEFAULT.withData(UPGRADED.withSlides(List.of(slide(0, 400, 200), slide(1, 100, 200)), Slideshow.of(Slideshow.Mode.TIMER, 1))
                 .withStyle(style));
         assertTrue(PaintingShape.of(state, 0, 0, 0).isSame(PaintingShape.of(PaintingState.DEFAULT.withArtwork(wide).withStyle(style), 0, 0, 0)));
     }

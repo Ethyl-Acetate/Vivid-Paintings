@@ -13,7 +13,9 @@ import com.vividpaintings.painting.GridPos;
 import com.vividpaintings.painting.ImageReport;
 import com.vividpaintings.painting.PaintingData;
 import com.vividpaintings.painting.PaintingStyle;
+import com.vividpaintings.painting.Quota;
 import com.vividpaintings.painting.Slideshow;
+import com.vividpaintings.painting.Wand;
 
 import java.util.List;
 import java.util.Optional;
@@ -39,6 +41,9 @@ public final class Packets {
 
     // The size of a painting in blocks
     private static final Type<Integer> BLOCKS = Type.integer(1, PaintingStyle.MAX_SIZE);
+
+    // The tags of a single picture
+    private static final Type<List<String>> TAGS = Type.list(Type.name(GalleryEntry.MAX_TAG), GalleryEntry.MAX_TAGS);
 
     // Entity IDs can be any number
     private static final Type<Integer> ENTITY = Type.integer(Integer.MIN_VALUE, Integer.MAX_VALUE);
@@ -69,7 +74,7 @@ public final class Packets {
      * @param id          Any number, it is repeated in the answers so they are not mistaken for answers to an earlier upload
      * @param previewSize Bytes of the preview, 0 if the image is small enough to need none
      */
-    public record UploadStart(int id, Artwork artwork, String name, boolean hidden, int width, int height,
+    public record UploadStart(int id, Artwork artwork, String name, boolean hidden, int width, int height, List<String> tags,
                               int fileSize, int previewSize) implements Packet {
         static final Schema<UploadStart> SCHEMA = Schema.<UploadStart>builder()
                 .require("id", POSITIVE, UploadStart::id)
@@ -78,9 +83,10 @@ public final class Packets {
                 .require("hidden", Type.bool(), UploadStart::hidden)
                 .require("width", BLOCKS, UploadStart::width)
                 .require("height", BLOCKS, UploadStart::height)
+                .require("tags", TAGS, UploadStart::tags)
                 .require("fileSize", POSITIVE, UploadStart::fileSize)
                 .require("previewSize", POSITIVE, UploadStart::previewSize)
-                .build(v -> new UploadStart(v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next()));
+                .build(v -> new UploadStart(v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next()));
     }
 
     /**
@@ -162,8 +168,24 @@ public final class Packets {
                 .require("name", Type.name(GalleryEntry.MAX_NAME), GalleryUpdate::name)
                 .require("width", BLOCKS, GalleryUpdate::width)
                 .require("height", BLOCKS, GalleryUpdate::height)
-                .require("tags", Type.list(Type.name(GalleryEntry.MAX_TAG), GalleryEntry.MAX_TAGS), GalleryUpdate::tags)
+                .require("tags", TAGS, GalleryUpdate::tags)
                 .build(v -> new GalleryUpdate(v.next(), v.next(), v.next(), v.next(), v.next()));
+    }
+
+    /**
+     * Changes the tags of several entries of the gallery at once, the answer is `TagsEdited`
+     * @param added   Tags that all of them get
+     * @param removed Tags that none of them keeps
+     */
+    public record EditTags(List<UUID> entries, List<String> added, List<String> removed) implements Packet {
+        // The maximum number of entries in a packet
+        public static final int MAX_ENTRIES = 200;
+
+        static final Schema<EditTags> SCHEMA = Schema.<EditTags>builder()
+                .require("entries", Type.list(Type.uuid(), MAX_ENTRIES), EditTags::entries)
+                .require("added", TAGS, EditTags::added)
+                .require("removed", TAGS, EditTags::removed)
+                .build(v -> new EditTags(v.next(), v.next(), v.next()));
     }
 
     /**
@@ -264,16 +286,44 @@ public final class Packets {
      * Changes the slideshow of a painting, the answer is `PaintingEdited`
      * @param id       Any number, it is repeated in the answer
      * @param slides   All images in their order, including the first one
-     * @param interval Ticks until the next image follows, see `Slideshow`
+     * @param settings When to switch between them, it contains no images itself
      */
-    public record EditSlides(int id, int entity, List<SlideChoice> slides, Slideshow.Mode mode, int interval) implements Packet {
+    public record EditSlides(int id, int entity, List<SlideChoice> slides, Slideshow settings) implements Packet {
         static final Schema<EditSlides> SCHEMA = Schema.<EditSlides>builder()
                 .require("id", POSITIVE, EditSlides::id)
                 .require("entity", ENTITY, EditSlides::entity)
                 .require("slides", SlideChoice.LIST, EditSlides::slides)
-                .require("mode", Type.choice(Slideshow.Mode.class), EditSlides::mode)
-                .require("interval", Type.integer(1, Slideshow.MAX_INTERVAL), EditSlides::interval)
-                .build(v -> new EditSlides(v.next(), v.next(), v.next(), v.next(), v.next()));
+                .require("settings", Slideshow.SCHEMA, EditSlides::settings)
+                .build(v -> new EditSlides(v.next(), v.next(), v.next(), v.next()));
+    }
+
+    /**
+     * Locks a painting, only a wand can unlock it again
+     */
+    public record LockPainting(int entity) implements Packet {
+        static final Schema<LockPainting> SCHEMA = Schema.<LockPainting>builder()
+                .require("entity", ENTITY, LockPainting::entity)
+                .build(v -> new LockPainting(v.next()));
+    }
+
+    /**
+     * Asks for the menu of a painting. The answer is `OpenMenu`, or a message if the player is not allowed to change it
+     */
+    public record MenuRequest(int entity) implements Packet {
+        static final Schema<MenuRequest> SCHEMA = Schema.<MenuRequest>builder()
+                .require("entity", ENTITY, MenuRequest::entity)
+                .build(v -> new MenuRequest(v.next()));
+    }
+
+    /**
+     * Changes what the wand in the hand of the player does
+     * @param id Chosen by the client, the answer contains the same one
+     */
+    public record WandMode(int id, Wand.Mode mode) implements Packet {
+        static final Schema<WandMode> SCHEMA = Schema.<WandMode>builder()
+                .require("id", POSITIVE, WandMode::id)
+                .require("mode", Type.choice(Wand.Mode.class), WandMode::mode)
+                .build(v -> new WandMode(v.next(), v.next()));
     }
 
     /**
@@ -359,6 +409,38 @@ public final class Packets {
     }
 
     /**
+     * Tells what happened to the tags of several pictures
+     * @param changed The number of pictures that were changed
+     * @param full    The names of the pictures that stayed as they were because they would have too many tags
+     */
+    public record TagsEdited(int changed, List<String> full) implements Packet {
+        static final Schema<TagsEdited> SCHEMA = Schema.<TagsEdited>builder()
+                .require("changed", POSITIVE, TagsEdited::changed)
+                .require("full", Type.list(Type.name(GalleryEntry.MAX_NAME), EditTags.MAX_ENTRIES), TagsEdited::full)
+                .build(v -> new TagsEdited(v.next(), v.next()));
+    }
+
+    /**
+     * Tells the settings that the client needs to find a place for a painting in the same way as the server.
+     * Every player gets it after joining and when it changes
+     * @param maxAvoidBlocks How far a painting is moved to find enough space
+     */
+    public record Rules(int maxAvoidBlocks) implements Packet {
+        static final Schema<Rules> SCHEMA = Schema.<Rules>builder()
+                .require("maxAvoidBlocks", Type.integer(0, PaintingStyle.MAX_SIZE), Rules::maxAvoidBlocks)
+                .build(v -> new Rules(v.next()));
+    }
+
+    /**
+     * The answer to `WandMode`, sent after the item itself. All items that arrive later are newer than the choice of the player
+     */
+    public record WandModeSet(int id) implements Packet {
+        static final Schema<WandModeSet> SCHEMA = Schema.<WandModeSet>builder()
+                .require("id", POSITIVE, WandModeSet::id)
+                .build(v -> new WandModeSet(v.next()));
+    }
+
+    /**
      * Opens the menu of a painting, only sent if the player is allowed to change it
      */
     public record OpenMenu(int entity) implements Packet {
@@ -374,10 +456,11 @@ public final class Packets {
      * @param moderator Whether the player can change, hide and show the images of others
      * @param canDelete Whether the player can delete the images of others
      * @param openCases The number of pictures that wait for a moderator, always 0 for other players
+     * @param quota     What the player has uploaded, together with their own limits
      */
     public record GalleryPage(List<GalleryEntry> entries, List<UUID> favorites, List<String> tags, int page, int pages,
                               boolean canUpload, boolean moderator, boolean canDelete, int openCases,
-                              ImageLimits limits) implements Packet {
+                              ImageLimits limits, Quota quota) implements Packet {
         // Entries on one page
         public static final int SIZE = 18;
 
@@ -401,7 +484,9 @@ public final class Packets {
                 .require("canDelete", Type.bool(), GalleryPage::canDelete)
                 .require("openCases", POSITIVE, GalleryPage::openCases)
                 .require("limits", LIMITS, GalleryPage::limits)
-                .build(v -> new GalleryPage(v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next()));
+                .require("quota", Quota.SCHEMA, GalleryPage::quota)
+                .build(v -> new GalleryPage(v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next(),
+                        v.next(), v.next()));
     }
 
     /**
@@ -420,11 +505,12 @@ public final class Packets {
      * @param reported  The number of all pictures with reports
      * @param canDelete Whether the player can delete and ban the images of others
      * @param entry     The picture on this page, empty if there is none
+     * @param similar   The banned image that looks nearly the same as this picture, empty if there is none
      * @param reports   All reports about this picture
      * @param banned    The banned images on this page
      */
     public record ReviewPage(Tab tab, int page, int pages, int pending, int reported, boolean canDelete, Optional<GalleryEntry> entry,
-                             List<ImageReport> reports, List<BannedImage> banned) implements Packet {
+                             Optional<BannedImage> similar, List<ImageReport> reports, List<BannedImage> banned) implements Packet {
         // Banned images on one page
         public static final int BANNED_SIZE = 6;
 
@@ -439,9 +525,10 @@ public final class Packets {
                 .require("reported", POSITIVE, ReviewPage::reported)
                 .require("canDelete", Type.bool(), ReviewPage::canDelete)
                 .require("entry", Type.optional(GalleryEntry.SCHEMA), ReviewPage::entry)
+                .require("similar", Type.optional(BannedImage.SCHEMA), ReviewPage::similar)
                 .require("reports", Type.list(ImageReport.SCHEMA, MAX_REPORTS), ReviewPage::reports)
                 .require("banned", Type.list(BannedImage.SCHEMA, BANNED_SIZE), ReviewPage::banned)
-                .build(v -> new ReviewPage(v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next()));
+                .build(v -> new ReviewPage(v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next()));
 
         public enum Tab {
             PENDING,

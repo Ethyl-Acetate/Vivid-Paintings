@@ -8,8 +8,10 @@ import com.vividpaintings.command.GameCommands;
 import com.vividpaintings.network.Network;
 import com.vividpaintings.network.Protocol;
 import com.vividpaintings.server.GameServer;
+import com.vividpaintings.server.GameUser;
 import com.vividpaintings.server.PaintingServer;
 import com.vividpaintings.server.Permission;
+import com.vividpaintings.server.QuotaLimit;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.server.level.ServerPlayer;
@@ -41,11 +43,18 @@ import net.neoforged.neoforge.server.permission.nodes.PermissionTypes;
 
 import java.util.EnumMap;
 import java.util.Map;
+import java.util.OptionalInt;
 
 @Mod(VividPaintings.MOD_ID)
 public final class VividPaintingsNeoForge {
     // The same permissions in the form that NeoForge and mods like LuckPerms use
     private static final Map<Permission, PermissionNode<Boolean>> PERMISSIONS = createPermissions();
+
+    // Numbers that can be attached to a player or to a group (metadata)
+    private static final Map<QuotaLimit, PermissionNode<Integer>> LIMITS = createLimits();
+
+    // The answer if nobody set a number, limits are never negative
+    private static final int NO_LIMIT = -1;
 
     /**
      * The implementation of `Platform` for NeoForge
@@ -83,6 +92,15 @@ public final class VividPaintingsNeoForge {
         public boolean hasPermission(ServerPlayer player, Permission permission) {
             return PermissionAPI.getPermission(player, PERMISSIONS.get(permission));
         }
+
+        /**
+         * Ask the mod for permissions, without one nobody has an own limit
+         */
+        @Override
+        public OptionalInt findLimit(ServerPlayer player, QuotaLimit limit) {
+            int number = PermissionAPI.getPermission(player, LIMITS.get(limit));
+            return number < 0 ? OptionalInt.empty() : OptionalInt.of(number);
+        }
     }
 
     /**
@@ -94,6 +112,17 @@ public final class VividPaintingsNeoForge {
             // There is no player if someone asks about a player who is offline
             nodes.put(permission, new PermissionNode<>(VividPaintings.MOD_ID, permission.path(), PermissionTypes.BOOLEAN,
                     (player, id, context) -> player != null && Platform.hasLevel(player, permission)));
+        }
+        return nodes;
+    }
+
+    /**
+     * A helper function to describe the numbers, without another mod nobody has one
+     */
+    private static Map<QuotaLimit, PermissionNode<Integer>> createLimits() {
+        Map<QuotaLimit, PermissionNode<Integer>> nodes = new EnumMap<>(QuotaLimit.class);
+        for (QuotaLimit limit : QuotaLimit.values()) {
+            nodes.put(limit, new PermissionNode<>(VividPaintings.MOD_ID, limit.path(), PermissionTypes.INTEGER, (player, id, context) -> NO_LIMIT));
         }
         return nodes;
     }
@@ -129,13 +158,21 @@ public final class VividPaintingsNeoForge {
                 .playToClient(Network.ToClient.TYPE, Network.ToClient.CODEC, (packet, context) -> Network.receive(packet)));
 
         // Events
-        NeoForge.EVENT_BUS.addListener(PermissionGatherEvent.Nodes.class, event -> PERMISSIONS.values().forEach(event::addNodes));
+        NeoForge.EVENT_BUS.addListener(PermissionGatherEvent.Nodes.class, event -> {
+            PERMISSIONS.values().forEach(event::addNodes);
+            LIMITS.values().forEach(event::addNodes);
+        });
         NeoForge.EVENT_BUS.addListener(RegisterCommandsEvent.class, event -> event.getDispatcher().register(GameCommands.server()));
         NeoForge.EVENT_BUS.addListener(ServerStartedEvent.class, event -> PaintingServer.start(new GameServer(event.getServer())));
         NeoForge.EVENT_BUS.addListener(ServerStoppedEvent.class, event -> PaintingServer.stop());
         NeoForge.EVENT_BUS.addListener(ServerTickEvent.Post.class, event -> {
             if (PaintingServer.get() != null) {
                 PaintingServer.get().tick();
+            }
+        });
+        NeoForge.EVENT_BUS.addListener(PlayerEvent.PlayerLoggedInEvent.class, event -> {
+            if (PaintingServer.get() != null && event.getEntity() instanceof ServerPlayer player) {
+                PaintingServer.get().playerJoined(new GameUser(player));
             }
         });
         NeoForge.EVENT_BUS.addListener(PlayerEvent.PlayerLoggedOutEvent.class, event -> {

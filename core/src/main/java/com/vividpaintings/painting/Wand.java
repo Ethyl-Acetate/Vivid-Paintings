@@ -23,19 +23,67 @@ public record Wand(Mode mode, PaintingData copied, String frame, String backgrou
             .add("Background", Type.text(PaintingStyle.MAX_ID, text -> text.isEmpty() || PaintingStyle.isBackground(text)), DEFAULT.background, Wand::background)
             .build(v -> new Wand(v.next(), v.next(), v.next(), v.next()));
 
+    /**
+     * What a mode is for, the menu shows each group in its own column
+     */
+    public enum Group {
+        CONTENT,
+        LOOK,
+        PLACE
+    }
+
+    /**
+     * The menu and the mouse wheel use the same order
+     */
     public enum Mode {
-        COPY,
-        ROTATE,
-        MIRROR,
-        FRAME,
-        BACKGROUND,
-        MOVE;
+        COPY(Group.CONTENT), // Copies the images together with the style
+        COPY_STYLE(Group.CONTENT),
+        EDIT(Group.CONTENT), // Opens the menu of the painting, as a click with an empty hand can have another meaning
+        LOCK(Group.CONTENT), // Locks the painting or unlocks it
+        ROTATE(Group.LOOK),
+        MIRROR(Group.LOOK),
+        FRAME(Group.LOOK),
+        BACKGROUND(Group.LOOK),
+        MOVE(Group.PLACE),
+        SCALE(Group.PLACE);
+
+        private final Group group;
+
+        Mode(Group group) {
+            this.group = group;
+        }
+
+        public Group group() {
+            return group;
+        }
 
         /**
          * Check whether the player has to choose a block first
          */
         public boolean needsBlock() {
             return this == FRAME || this == BACKGROUND;
+        }
+
+        /**
+         * Check whether the wand has to remember another painting first
+         */
+        public boolean copies() {
+            return this == COPY || this == COPY_STYLE;
+        }
+
+        /**
+         * Check whether the player has to hold the button and to look somewhere else
+         */
+        public boolean drags() {
+            return this == MOVE || this == SCALE;
+        }
+
+        /**
+         * Get another mode, the last one is followed by the first one
+         * @param distance How many modes to go forward, negative to go back
+         */
+        public Mode next(int distance) {
+            return values()[Math.floorMod(ordinal() + distance, values().length)];
         }
     }
 
@@ -68,10 +116,10 @@ public record Wand(Mode mode, PaintingData copied, String frame, String backgrou
     }
 
     /**
-     * Switch to the next mode, everything that was chosen before is kept
+     * Switch to another mode, everything that was chosen before is kept
      */
-    public Wand withNextMode() {
-        return new Wand(Mode.values()[(mode.ordinal() + 1) % Mode.values().length], copied, frame, background);
+    public Wand withMode(Mode value) {
+        return new Wand(value, copied, frame, background);
     }
 
     /**
@@ -90,7 +138,7 @@ public record Wand(Mode mode, PaintingData copied, String frame, String backgrou
      */
     public Wand usedInAir() {
         // Forget the painting, so another one can be copied
-        if (mode == Mode.COPY) return hasCopied() ? withCopied(PaintingData.DEFAULT) : this;
+        if (mode.copies()) return hasCopied() ? withCopied(PaintingData.DEFAULT) : this;
         if (mode != Mode.BACKGROUND) return this;
 
         // Go through everything that is not a block

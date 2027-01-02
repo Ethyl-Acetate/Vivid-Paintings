@@ -8,9 +8,6 @@ import com.vividpaintings.painting.GalleryEntry;
 import com.vividpaintings.painting.PaintingStyle;
 
 public class EntryEditMenu extends Menu {
-    // The longest text with all tags, each one needs a comma and a space
-    private static final int MAX_TAG_TEXT = GalleryEntry.MAX_TAGS * (GalleryEntry.MAX_TAG + 2);
-
     private final EntryMenu parent;
     private final GalleryEntry entry;
     private String name;
@@ -40,7 +37,7 @@ public class EntryEditMenu extends Menu {
         int total = Math.min(width - 20, 300);
         int left = (width - total) / 2;
         host.textBox(left + 1, 39, total - 2, 18, Text.of("name"), GalleryEntry.MAX_NAME, name, value -> name = value);
-        host.textBox(left + 1, 77, total - 2, 18, Text.of("tags_example"), MAX_TAG_TEXT, tags, value -> tags = value);
+        host.textBox(left + 1, 77, total - 2, 18, Text.of("tags_example"), GalleryEntry.MAX_TAG_TEXT, tags, value -> tags = value);
         host.slider(left, 102, total, 1, PaintingStyle.MAX_SIZE, side, value -> {
             int[] blocks = blocks(value);
             return Text.of("default_size", blocks[0], blocks[1]);

@@ -3,6 +3,7 @@ package com.vividpaintings;
 
 import com.vividpaintings.entity.BigPaintings;
 import com.vividpaintings.server.Permission;
+import com.vividpaintings.server.QuotaLimit;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
@@ -10,6 +11,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.nio.file.Path;
+import java.util.OptionalInt;
 
 public interface Platform {
     /**
@@ -37,6 +39,12 @@ public interface Platform {
      * Ask the mod that manages permissions, or check the permission level if there is none
      */
     boolean hasPermission(ServerPlayer player, Permission permission);
+
+    /**
+     * Ask the mod that manages permissions for a number that is attached to a player or to the group of the player
+     * @return the limit, empty if there is none or if there is no such mod
+     */
+    OptionalInt findLimit(ServerPlayer player, QuotaLimit limit);
 
     /**
      * Check the permission level of a player, used if no other mod decides about a permission

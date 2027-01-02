@@ -33,6 +33,9 @@ public final class Config {
      */
     public static final class Server {
         public boolean reviewUploads = false; // Whether a moderator has to approve new images before others can see them
+        // How many of the 64 bits of a `PerceptualHash` can be different until a new image does not look like a banned one anymore.
+        // Images that do have to be approved first, 0 allows all of them
+        public int bannedImageTolerance = 8;
         public int maxImageSide = 8192; // In pixels
         public int maxMegapixels = 50; // Width times height, in millions
         public int maxFileMegabytes = 64;

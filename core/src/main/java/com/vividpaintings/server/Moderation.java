@@ -1,9 +1,12 @@
 // `Moderation.java`: Everything that keeps unwanted images away: reviews, reports, deleted and banned images
 package com.vividpaintings.server;
 
+import com.vividpaintings.Config;
 import com.vividpaintings.VividPaintings;
 import com.vividpaintings.data.Schema;
 import com.vividpaintings.data.Type;
+import com.vividpaintings.image.ImageFile;
+import com.vividpaintings.image.PerceptualHash;
 import com.vividpaintings.network.Packets;
 import com.vividpaintings.network.Protocol;
 import com.vividpaintings.painting.Artwork;
@@ -12,6 +15,7 @@ import com.vividpaintings.painting.GalleryEntry;
 import com.vividpaintings.painting.ImageReport;
 import com.vividpaintings.painting.Slide;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -24,6 +28,9 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.function.Consumer;
 
 /**
  * Must only be used on the main thread of the server
@@ -37,12 +44,17 @@ public final class Moderation {
 
     private final PaintingServer owner;
     private final ServerPlatform platform;
+    private final ImageStore store;
     private final Gallery gallery;
+    private final Executor worker;
 
     private final Map<UUID, List<ImageReport>> reports = new LinkedHashMap<>(); // The key is the ID of the gallery entry
     private final ListFile<Reported> reportFile;
     private final Map<String, BannedImage> banned = new LinkedHashMap<>(); // The key is the hash of the original file
     private final ListFile<BannedImage> bannedFile;
+
+    // What images look like that were banned just now, it takes a moment to find out. The key is the hash of the original file
+    private final Map<String, CompletableFuture<String>> looks = new LinkedHashMap<>();
 
     /**
      * All reports about one picture, as they are saved
@@ -58,11 +70,14 @@ public final class Moderation {
     /**
      * Constructor
      * <br>Loads the reports and the banned images
+     * @param worker Runs everything that takes long, one task after another
      */
-    Moderation(PaintingServer owner, ServerPlatform platform, ImageStore store, Gallery gallery) {
+    Moderation(PaintingServer owner, ServerPlatform platform, ImageStore store, Gallery gallery, Executor worker) {
         this.owner = owner;
         this.platform = platform;
+        this.store = store;
         this.gallery = gallery;
+        this.worker = worker;
         this.reportFile = new ListFile<>(platform.directory().resolve("reports.json"), Reported.SCHEMA, store.disk());
         this.bannedFile = new ListFile<>(platform.directory().resolve("banned.json"), BannedImage.SCHEMA, store.disk());
         reportFile.load().forEach(reported -> reports.put(reported.entry, new ArrayList<>(reported.reports)));
@@ -136,13 +151,14 @@ public final class Moderation {
 
     /**
      * Helper to tell all moderators that there is something to do
-     * @param message The name of the message
-     * @param except  The player who caused it
+     * @param message   The name of the message
+     * @param except    The player who caused it
+     * @param arguments Inserted into the message
      */
-    private void tellModerators(String message, User except) {
+    private void tellModerators(String message, User except, Object... arguments) {
         for (User user : platform.users()) {
             if (!user.id().equals(except.id()) && isModerator(user)) {
-                user.showMessage(message);
+                user.showMessage(message, arguments);
             }
         }
     }
@@ -151,8 +167,19 @@ public final class Moderation {
 
     /**
      * Has to be called after a picture was uploaded that nobody else can see yet
+     * @param similar A banned image that looks nearly the same, null if there is none
      */
-    void addedPending(User uploader) {
+    void addedPending(User uploader, BannedImage similar) {
+        if (similar != null) {
+            // Other players do not have to know how we noticed it
+            if (isModerator(uploader)) {
+                uploader.showMessage("new_similar", similar.name());
+            } else {
+                uploader.showMessage("pending");
+            }
+            tellModerators("new_similar", uploader, similar.name());
+            return;
+        }
         uploader.showMessage("pending");
         // Only for the first one, otherwise someone who uploads many images would annoy them
         if (gallery.pending().size() == 1) {
@@ -203,6 +230,8 @@ public final class Moderation {
         }
         user.send(Protocol.encode(new Packets.ReviewPage(tab, page, pages, gallery.pending().size(), reported().size(),
                 user.hasPermission(Permission.DELETE_OTHERS), entry,
+                // The image could have been unbanned in the meantime
+                entry.filter(GalleryEntry::pending).map(value -> banned.get(value.similar())),
                 entry.map(value -> reports.get(value.id())).orElse(Collections.emptyList()), images)));
     }
 
@@ -258,7 +287,7 @@ public final class Moderation {
     private void approve(Operator operator, GalleryEntry entry) {
         if (!entry.pending()) return;
 
-        gallery.put(entry.withPending(false));
+        gallery.put(entry.withPending(false).withSimilar(""));
         operator.log("approved", entry);
         // It can already hang on a wall, where nobody else could see it until now
         for (User user : platform.users()) {
@@ -327,8 +356,13 @@ public final class Moderation {
         if (!banned.containsKey(hash)) {
             GalleryEntry first = entries.isEmpty() ? null : entries.get(0);
             banned.put(hash, new BannedImage(hash, first == null ? "" : first.name(), first == null ? Slide.NOBODY : first.owner(),
-                    first == null ? "" : first.ownerName(), operator.name(), System.currentTimeMillis()));
+                    first == null ? "" : first.ownerName(), operator.name(), System.currentTimeMillis(), ""));
             bannedFile.save(banned.values());
+            // The file is read before it gets deleted, as both happen one after another on the same thread
+            if (first != null) {
+                looks.put(hash, findLook(hash));
+                looks.get(hash).thenRun(() -> platform.execute(() -> saveLook(hash)));
+            }
             VividPaintings.LOGGER.info("{} ({}) banned image {}", operator.name(), operator.id(), hash);
         }
         delete(operator, "deleted", entries);
@@ -363,6 +397,65 @@ public final class Moderation {
      */
     boolean isBanned(Artwork artwork) {
         return artwork.files().stream().anyMatch(banned::containsKey);
+    }
+
+    /**
+     * A helper function to find out what a stored image looks like
+     * @return the `PerceptualHash`, empty if it can not be calculated
+     */
+    private CompletableFuture<String> findLook(String hash) {
+        return store.read(hash).thenApplyAsync(data -> {
+            if (data == null) return "";
+            try {
+                return PerceptualHash.of(ImageFile.check(data));
+            } catch (IOException | OutOfMemoryError e) {
+                VividPaintings.LOGGER.warn("Could not find out what image {} looks like: {}", hash, e.getMessage());
+                return "";
+            }
+        }, worker);
+    }
+
+    /**
+     * A helper function to remember what a banned image looks like, waits for the result if it is not there yet
+     */
+    private void saveLook(String hash) {
+        CompletableFuture<String> look = looks.remove(hash);
+        BannedImage image = banned.get(hash);
+        // It was already saved, or the image is not banned anymore
+        if (look == null || image == null) return;
+
+        banned.put(hash, image.withLook(look.join()));
+        bannedFile.save(banned.values());
+    }
+
+    /**
+     * Has to be called when the server stops, before the image files are closed
+     */
+    void close() {
+        // The images are gone, so this is the last chance
+        List.copyOf(looks.keySet()).forEach(this::saveLook);
+    }
+
+    /**
+     * Search for a banned image that looks nearly the same as another one
+     * @param hash The hash of the original file, which already has to be stored
+     * @param done Gets the image that is the closest one, or null if there is none.
+     *             It is called right away if there is nothing to compare
+     */
+    void findSimilar(String hash, Consumer<BannedImage> done) {
+        // Somebody already decided that this file is fine
+        boolean approved = gallery.usersOf(hash).stream().anyMatch(entry -> entry.artwork().hash().equals(hash) && !entry.pending());
+        boolean comparable = !looks.isEmpty() || banned.values().stream().anyMatch(image -> !image.look().isEmpty());
+        if (Config.server().bannedImageTolerance == 0 || approved || !comparable) {
+            done.accept(null);
+            return;
+        }
+
+        findLook(hash).thenAccept(look -> platform.execute(() -> {
+            BannedImage closest = banned.values().stream().min(Comparator.comparingInt(image -> PerceptualHash.difference(image.look(), look))).orElse(null);
+            boolean similar = closest != null && PerceptualHash.difference(closest.look(), look) <= Config.server().bannedImageTolerance;
+            done.accept(similar ? closest : null);
+        }));
     }
 
     /**

@@ -2,17 +2,28 @@
 package com.vividpaintings.painting;
 
 /**
- * The visible size of a painting in blocks. Canvas and image always have the same center
+ * The visible size of a painting in blocks
  * @param width       Width of the canvas, which is everything inside the frame
  * @param height      Height of the canvas
  * @param imageWidth  Width of the whole image as it hangs on the wall, so after its rotation.
  *                    It can be larger than the canvas, then the rest is cut off
  * @param imageHeight Height of the whole image
+ * @param imageX      How far the center of the image is moved to the right of the center of the canvas.
+ *                    This is only possible if the image is larger than the canvas
+ * @param imageY      How far it is moved up
  * @param frame       Width of the frame on each side, 0 if there is none
  */
-public record PaintingLayout(double width, double height, double imageWidth, double imageHeight, double frame) {
+public record PaintingLayout(double width, double height, double imageWidth, double imageHeight, double imageX, double imageY, double frame) {
     // Differences below this are only rounding errors, in blocks
     private static final double TOLERANCE = 1.0E-6;
+
+    /**
+     * Constructor
+     * <br>Creates a layout where canvas and image have the same center
+     */
+    public PaintingLayout(double width, double height, double imageWidth, double imageHeight, double frame) {
+        this(width, height, imageWidth, imageHeight, 0, 0, frame);
+    }
 
     /**
      * Calculate the layout of a painting
@@ -48,8 +59,37 @@ public record PaintingLayout(double width, double height, double imageWidth, dou
         // 2. Make it as big as possible, or as small as possible without any empty space
         double inside = Math.min(width / pixelsWide, height / pixelsHigh);
         double outside = Math.max(width / pixelsWide, height / pixelsHigh);
-        double scale = style.alignment() == PaintingStyle.Alignment.CROP ? outside : inside;
-        return new PaintingLayout(width, height, pixelsWide * scale, pixelsHigh * scale, frame);
+        if (style.alignment() != PaintingStyle.Alignment.CROP) {
+            return new PaintingLayout(width, height, pixelsWide * inside, pixelsHigh * inside, frame);
+        }
+
+        // 3. Show the part that the player chose
+        CropWindow window = style.window();
+        double scale = outside * window.zoom() / CropWindow.MIN_ZOOM;
+        double[] center = style.toWall((double) window.x() / CropWindow.EDGE, (double) window.y() / CropWindow.EDGE);
+        return new PaintingLayout(width, height, pixelsWide * scale, pixelsHigh * scale, frame)
+                .moved((0.5 - center[0]) * pixelsWide * scale, (center[1] - 0.5) * pixelsHigh * scale);
+    }
+
+    /**
+     * Move the image on the canvas, but never so far that there would be an empty space next to it
+     * @param x How far it is moved to the right
+     * @param y How far it is moved up
+     */
+    public PaintingLayout moved(double x, double y) {
+        double maxX = Math.max(0, (imageWidth - width) / 2);
+        double maxY = Math.max(0, (imageHeight - height) / 2);
+        return new PaintingLayout(width, height, imageWidth, imageHeight,
+                Math.clamp(imageX + x, -maxX, maxX), Math.clamp(imageY + y, -maxY, maxY), frame);
+    }
+
+    /**
+     * Get the window that shows the same part of the image as this layout
+     * @param style The style that the layout was made for
+     */
+    public CropWindow windowOf(PaintingStyle style) {
+        double[] center = style.fromWall(0.5 - imageX / imageWidth, 0.5 + imageY / imageHeight);
+        return style.window().withCenter(center[0], center[1]);
     }
 
     /**

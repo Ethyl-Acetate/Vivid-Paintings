@@ -58,7 +58,8 @@ public class EntryMenu extends Menu {
         host.button(fourth, y, buttonWidth, Text.of(uploaderMuted ? "unmute_uploader" : "mute_uploader"), () -> {
             list.setUploader(entry.owner(), entry.ownerName(), !uploaderMuted);
             host.rebuild();
-        }).setHint(Text.of("mute_uploader_hint", entry.ownerName())).setEnabled(!own || uploaderMuted);
+        }).setHint(entry.isPreset() ? Text.of("mute_uploader_impossible") : Text.of("mute_uploader_hint", entry.ownerName()))
+                .setEnabled(!own && !entry.isPreset() || uploaderMuted);
 
         // 2. Deleting can not be undone, so it takes two clicks. Moderators can also choose what exactly should be deleted
         y = height - 26;
@@ -99,7 +100,7 @@ public class EntryMenu extends Menu {
     @Override
     public void draw(Canvas canvas, int mouseX, int mouseY) {
         canvas.centeredText(title(), width / 2, 8, Text.WHITE);
-        canvas.centeredText(Text.of("details", entry.ownerName(), entry.artwork().width(), entry.artwork().height()), width / 2, 20, Text.GRAY);
+        canvas.centeredText(Text.of("details", Text.uploaderOf(entry), entry.artwork().width(), entry.artwork().height()), width / 2, 20, Text.GRAY);
         if (!entry.tags().isEmpty()) {
             canvas.centeredText(Text.of("tags", String.join(", ", entry.tags())), width / 2, 32, Text.GRAY);
         }

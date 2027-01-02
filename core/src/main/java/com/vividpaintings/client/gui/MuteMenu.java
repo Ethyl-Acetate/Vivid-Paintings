@@ -4,6 +4,7 @@ package com.vividpaintings.client.gui;
 import com.vividpaintings.client.ClientPainting;
 import com.vividpaintings.client.MuteList;
 import com.vividpaintings.client.PaintingClient;
+import com.vividpaintings.network.Packets;
 import com.vividpaintings.painting.Slide;
 
 import java.util.ArrayList;
@@ -60,8 +61,8 @@ public class MuteMenu extends Menu {
 
         // 2. The painting the player looks at
         if (slide != null && !slide.artwork().isBlank()) {
-            addPainting(list, left, listTop, (total - 8) / 3);
-            listTop += 28;
+            addPainting(list, left, listTop, total);
+            listTop += fromGallery ? 28 : 52;
         }
 
         // 3. The list
@@ -86,28 +87,45 @@ public class MuteMenu extends Menu {
 
     /**
      * A helper function to add the buttons for the painting the player looks at
+     * @param total The width of the whole menu
      */
-    private void addPainting(MuteList list, int left, int y, int buttonWidth) {
-        // We do not know the name of the image, but this should be enough to recognize it
-        String name = (slide.uploaderName() + " " + slide.artwork().width() + "x" + slide.artwork().height()).trim();
+    private void addPainting(MuteList list, int left, int y, int total) {
+        // 1. In the gallery the player is already changing the painting, so there are only three buttons
+        int columns = fromGallery ? 3 : 2;
+        int buttonWidth = (total - (columns - 1) * 4) / columns;
+        int second = left + buttonWidth + 4;
+
+        // 2. Older paintings do not know the name of their image, but this should be enough to recognize it
+        String size = (slide.uploaderName() + " " + slide.artwork().width() + "x" + slide.artwork().height()).trim();
+        String name = slide.name().isEmpty() ? size : slide.name();
         boolean imageMuted = list.hasImage(slide.artwork());
         host.button(left, y, buttonWidth, Text.of(imageMuted ? "unmute_image" : "mute_image"), () -> {
             list.setImage(slide.artwork().hash(), name, !imageMuted);
             host.rebuild();
         }).setHint(Text.of("mute_image_hint"));
 
-        // It is not possible to mute yourself, and very old paintings do not know who uploaded their image
+        // 3. It is not possible to mute yourself, and very old paintings do not know who uploaded their image
         boolean uploaderMuted = list.hasUploader(slide.uploader());
         boolean possible = !slide.uploader().equals(Slide.NOBODY) && !slide.uploader().equals(PaintingClient.platform().playerId());
-        host.button(left + buttonWidth + 4, y, buttonWidth, Text.of(uploaderMuted ? "unmute_uploader" : "mute_uploader"), () -> {
+        host.button(second, y, buttonWidth, Text.of(uploaderMuted ? "unmute_uploader" : "mute_uploader"), () -> {
             list.setUploader(slide.uploader(), slide.uploaderName(), !uploaderMuted);
             host.rebuild();
         }).setHint(possible ? Text.of("mute_uploader_hint", slide.uploaderName()) : Text.of("mute_uploader_impossible"))
                 .setEnabled(possible || uploaderMuted);
 
-        // Muting only helps this player, so also offer to do something for everyone
-        host.button(left + 2 * (buttonWidth + 4), y, buttonWidth, Text.of("report"), () -> open(new ReportMenu(this, painting, slide)))
+        // 4. Muting only helps this player, so also offer to do something for everyone
+        host.button(fromGallery ? second + buttonWidth + 4 : left, fromGallery ? y : y + 24, buttonWidth, Text.of("report"),
+                        () -> open(new ReportMenu(this, painting, slide)))
                 .setHint(Text.of("report_hint")).setEnabled(!slide.uploader().equals(PaintingClient.platform().playerId()));
+        if (fromGallery) return;
+
+        // 5. A click with an empty hand can turn the page of a slideshow, then this is another way to the menu of the painting
+        boolean locked = painting.state().data().locked();
+        host.button(second, y + 24, buttonWidth, Text.of("edit_painting"), () -> {
+            // The server answers with an error above the hotbar if the player is not allowed to do this
+            open(null);
+            PaintingClient.send(new Packets.MenuRequest(painting.entityId()));
+        }).setHint(Text.of(locked ? "edit_locked_hint" : "edit_painting_hint")).setEnabled(!locked);
     }
 
     /**

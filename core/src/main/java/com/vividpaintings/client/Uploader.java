@@ -11,6 +11,7 @@ import com.vividpaintings.painting.GalleryEntry;
 
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.List;
 import java.util.function.Consumer;
 
 public final class Uploader {
@@ -66,8 +67,10 @@ public final class Uploader {
 
     /**
      * Start to send an image to the server
+     * @param width The suggested width in blocks
      */
-    public static void upload(ImageLoader.Prepared prepared, String name, boolean hidden, int width, int height, Listener newListener) {
+    public static void upload(ImageLoader.Prepared prepared, String name, boolean hidden, int width, int height, List<String> tags,
+                              Listener newListener) {
         current = prepared;
         listener = newListener;
         // Always a positive number
@@ -75,7 +78,7 @@ public final class Uploader {
         sent = 0;
         confirmed = 0;
         cancelled = false;
-        PaintingClient.send(new Packets.UploadStart(id, prepared.artwork(), name, hidden, width, height,
+        PaintingClient.send(new Packets.UploadStart(id, prepared.artwork(), name, hidden, width, height, tags,
                 prepared.file().length, prepared.preview().length));
     }
 

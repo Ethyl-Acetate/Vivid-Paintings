@@ -7,8 +7,10 @@ import com.vividpaintings.VividPaintings;
 import com.vividpaintings.command.GameCommands;
 import com.vividpaintings.network.Network;
 import com.vividpaintings.server.GameServer;
+import com.vividpaintings.server.GameUser;
 import com.vividpaintings.server.PaintingServer;
 import com.vividpaintings.server.Permission;
+import com.vividpaintings.server.QuotaLimit;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
@@ -28,6 +30,8 @@ import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.item.CreativeModeTabs;
 import net.minecraft.world.item.Items;
+
+import java.util.OptionalInt;
 
 public final class VividPaintingsFabric implements ModInitializer {
     /**
@@ -65,6 +69,14 @@ public final class VividPaintingsFabric implements ModInitializer {
         public boolean hasPermission(ServerPlayer player, Permission permission) {
             return FabricPermissions.get(player, VividPaintings.MOD_ID + "." + permission.path()).orElseGet(() -> Platform.hasLevel(player, permission));
         }
+
+        /**
+         * Ask the mod for permissions, without one nobody has an own limit
+         */
+        @Override
+        public OptionalInt findLimit(ServerPlayer player, QuotaLimit limit) {
+            return FabricPermissions.getNumber(player, VividPaintings.MOD_ID + "." + limit.path());
+        }
     }
 
     @Override
@@ -96,6 +108,11 @@ public final class VividPaintingsFabric implements ModInitializer {
         ServerTickEvents.END_SERVER_TICK.register(server -> {
             if (PaintingServer.get() != null) {
                 PaintingServer.get().tick();
+            }
+        });
+        ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
+            if (PaintingServer.get() != null) {
+                PaintingServer.get().playerJoined(new GameUser(handler.player));
             }
         });
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {

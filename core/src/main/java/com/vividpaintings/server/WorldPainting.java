@@ -1,20 +1,15 @@
-// `WorldPainting.java`: A painting in the world that a player wants to interact with
+// `WorldPainting.java`: A painting in the world that a player or a command wants to change
 package com.vividpaintings.server;
 
 import com.vividpaintings.painting.GridPos;
 import com.vividpaintings.painting.PaintingShape;
 import com.vividpaintings.painting.PaintingState;
+import com.vividpaintings.painting.Surroundings;
 
-import java.util.List;
-
-public interface WorldPainting {
-    PaintingState state();
-
-    /**
-     * Get the block in front of the one it hangs on
-     */
-    GridPos block();
-
+/**
+ * A command belongs to no player, so it does not have to ask whether a player could reach the painting
+ */
+public interface WorldPainting extends Surroundings {
     /**
      * Change the painting
      * @param block The block in front of the one it hangs on from now on
@@ -22,36 +17,41 @@ public interface WorldPainting {
     void place(GridPos block, PaintingState state);
 
     /**
-     * Check whether a painting can hang on a block, without loading parts of the world for that
+     * Show a certain image of a slideshow
+     * @param index The number of the image, starting at 0
+     * @return      the name of the error, null if it worked
      */
-    boolean isWall(GridPos block);
-
-    /**
-     * Get all other paintings that look to the same side and are at least partly within an area
-     */
-    List<PaintingShape> neighbors(PaintingShape area);
+    String showPage(int index);
 
     /**
      * Check whether the player is close enough and allowed to build here by the rules of Minecraft
      */
-    boolean isEditable();
+    default boolean isEditable() {
+        return true;
+    }
 
     /**
      * Ask all other mods whether the player may interact with the painting, the same way as if the player clicked on it.
      * This is how mods that protect land can prevent changes
      */
-    boolean isAllowedByOtherMods();
+    default boolean isAllowedByOtherMods() {
+        return true;
+    }
 
     /**
      * Check whether the painting would still be close enough to the player at another place
      */
-    boolean isReachable(PaintingShape shape);
+    default boolean isReachable(PaintingShape shape) {
+        return true;
+    }
 
     /**
      * Check whether the player may also change it at another place, by the rules of Minecraft and of all other mods.
      * Otherwise paintings could be moved into the land of someone else
      */
-    boolean isAllowedAt(GridPos block, PaintingState state);
+    default boolean isAllowedAt(GridPos block, PaintingState state) {
+        return true;
+    }
 
     /**
      * Let the player attack the painting, only needed if Minecraft ignores attacks because the center is too far away

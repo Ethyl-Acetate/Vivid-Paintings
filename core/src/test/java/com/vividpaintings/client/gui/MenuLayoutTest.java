@@ -23,6 +23,7 @@ import com.vividpaintings.painting.ImageReport;
 import com.vividpaintings.painting.PaintingData;
 import com.vividpaintings.painting.PaintingState;
 import com.vividpaintings.painting.PaintingStyle;
+import com.vividpaintings.painting.Quota;
 import com.vividpaintings.painting.Slide;
 import com.vividpaintings.painting.Slideshow;
 import org.junit.jupiter.api.Test;
@@ -48,15 +49,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MenuLayoutTest {
     // The first one is the smallest screen of Minecraft
-    private static final int[][] SCREENS = {{320, 240}, {427, 240}, {480, 270}, {640, 360}, {1920, 1080}};
+    static final int[][] SCREENS = {{320, 240}, {427, 240}, {480, 270}, {640, 360}, {1920, 1080}};
 
     // What the server accepts
-    private static final ImageLimits LIMITS = new ImageLimits(8192, 50_000_000, 1 << 26);
+    static final ImageLimits LIMITS = new ImageLimits(8192, 50_000_000, 1 << 26);
+
+    // Large numbers need more space
+    static final Quota QUOTA = new Quota(1999, 8_500_000_000L, 2000, 8192);
 
     /**
      * Check the menu that is open
      */
-    private static void check(TestClient client, int width, int height) {
+    static void check(TestClient client, int width, int height) {
         List<TestHost.Widget> widgets = client.host().widgets();
         for (TestHost.Widget a : widgets) {
             assertTrue(a.x >= 0 && a.y >= 0 && a.x + a.width <= width && a.y + a.height <= height, a + " is not on the screen");
@@ -71,9 +75,9 @@ class MenuLayoutTest {
     /**
      * Helper to create a picture of the gallery
      */
-    private static GalleryEntry entry(int number, List<String> tags) {
+    static GalleryEntry entry(int number, List<String> tags) {
         Artwork artwork = new Artwork(Hash.of(new byte[number + 1]), "", 300, 200, false);
-        return new GalleryEntry(new UUID(0, number), artwork, "picture " + number, new UUID(7, number), "Bob", false, number % 2 == 1, 3, 2, tags, number, 10, 0);
+        return new GalleryEntry(new UUID(0, number), artwork, "picture " + number, new UUID(7, number), "Bob", false, number % 2 == 1, 3, 2, tags, number, 10, 0, "");
     }
 
     /**
@@ -97,7 +101,7 @@ class MenuLayoutTest {
             GalleryMenu gallery = new GalleryMenu(painting);
             client.open(gallery);
             check(client, screen[0], screen[1]);
-            gallery.show(new Packets.GalleryPage(entries, Collections.singletonList(entries.get(3).id()), tags, 1, 3, true, true, true, 12, LIMITS));
+            gallery.show(new Packets.GalleryPage(entries, Collections.singletonList(entries.get(3).id()), tags, 1, 3, true, true, true, 12, LIMITS, QUOTA));
             check(client, screen[0], screen[1]);
             assertTrue(client.host().draw().contains("\u2605"));
             assertTrue(client.host().draw().contains("vividpaintings.gui.pending"));
@@ -185,12 +189,12 @@ class MenuLayoutTest {
     /**
      * Helper to hang up a slideshow
      */
-    private static TestClient.Painting slideshow(int count) {
+    static TestClient.Painting slideshow(int count) {
         List<Slide> slides = new ArrayList<>();
         for (int i = 0; i < count; i++) {
             slides.add(Slide.of(entry(i, Collections.emptyList())));
         }
-        PaintingData data = PaintingData.DEFAULT.withUpgrade(PaintingData.Upgrade.SLIDESHOW).withSlides(slides, Slideshow.Mode.TIMER, 100);
+        PaintingData data = PaintingData.DEFAULT.withUpgrade(PaintingData.Upgrade.SLIDESHOW).withSlides(slides, Slideshow.of(Slideshow.Mode.TIMER, 100));
         return new TestClient.Painting(PaintingState.DEFAULT.withData(data));
     }
 
@@ -443,7 +447,7 @@ class MenuLayoutTest {
             reports.add(new ImageReport(new UUID(8, i), "Player" + i, "reason " + i, i));
         }
         for (int i = 0; i < Packets.ReviewPage.BANNED_SIZE; i++) {
-            banned.add(new BannedImage(Hash.of(new byte[i]), i == 0 ? "" : "image " + i, new UUID(7, i), "Bob", "Server", i));
+            banned.add(new BannedImage(Hash.of(new byte[i]), i == 0 ? "" : "image " + i, new UUID(7, i), "Bob", "Server", i, ""));
         }
         for (int[] screen : SCREENS) {
             TestClient client = new TestClient(directory.resolve("" + screen[0]), screen[0], screen[1]);
@@ -453,19 +457,20 @@ class MenuLayoutTest {
 
             // 1. A new picture, it can not be approved before the original was visible
             Packets.ReviewPage.Tab pending = Packets.ReviewPage.Tab.PENDING;
-            menu.show(new Packets.ReviewPage(pending, 0, 3, 3, 1, true, Optional.of(entry(5, Collections.emptyList())), Collections.emptyList(), Collections.emptyList()));
+            menu.show(new Packets.ReviewPage(pending, 0, 3, 3, 1, true, Optional.of(entry(5, Collections.emptyList())), Optional.empty(), Collections.emptyList(), Collections.emptyList()));
             check(client, screen[0], screen[1]);
             assertFalse(client.host().find("action.approve").enabled());
             client.host().find("action.ban").click();
             check(client, screen[0], screen[1]);
             assertNotNull(client.host().find("action.ban.confirm"));
-            menu.show(new Packets.ReviewPage(pending, 0, 1, 0, 1, false, Optional.empty(), Collections.emptyList(), Collections.emptyList()));
+            menu.show(new Packets.ReviewPage(pending, 0, 1, 0, 1, false, Optional.empty(), Optional.empty(), Collections.emptyList(), Collections.emptyList()));
             check(client, screen[0], screen[1]);
             assertTrue(client.host().draw().contains("vividpaintings.gui.review.empty.pending"));
 
             // 2. Many reports about the same picture
             client.host().find("review.reported").click();
-            menu.show(new Packets.ReviewPage(Packets.ReviewPage.Tab.REPORTED, 0, 1, 0, 1, false, Optional.of(entry(4, Collections.emptyList())), reports, Collections.emptyList()));
+            menu.show(new Packets.ReviewPage(Packets.ReviewPage.Tab.REPORTED, 0, 1, 0, 1, false, Optional.of(entry(4, Collections.emptyList())),
+                    Optional.empty(), reports, Collections.emptyList()));
             for (int i = 0; i < 12; i++) {
                 menu.scroll(1);
                 check(client, screen[0], screen[1]);
@@ -475,9 +480,9 @@ class MenuLayoutTest {
 
             // 3. A page that arrives too late must not be shown in the wrong tab
             client.host().find("review.banned").click();
-            menu.show(new Packets.ReviewPage(pending, 0, 1, 0, 1, true, Optional.empty(), Collections.emptyList(), Collections.emptyList()));
+            menu.show(new Packets.ReviewPage(pending, 0, 1, 0, 1, true, Optional.empty(), Optional.empty(), Collections.emptyList(), Collections.emptyList()));
             assertNull(menu.content());
-            menu.show(new Packets.ReviewPage(Packets.ReviewPage.Tab.BANNED, 0, 2, 0, 1, true, Optional.empty(), Collections.emptyList(), banned));
+            menu.show(new Packets.ReviewPage(Packets.ReviewPage.Tab.BANNED, 0, 2, 0, 1, true, Optional.empty(), Optional.empty(), Collections.emptyList(), banned));
             check(client, screen[0], screen[1]);
             assertTrue(client.host().find("unban").enabled());
             client.host().find("done").click();

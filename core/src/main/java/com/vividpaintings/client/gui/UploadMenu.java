@@ -6,12 +6,15 @@ import com.vividpaintings.client.Clipboard;
 import com.vividpaintings.client.Compression;
 import com.vividpaintings.client.ImageLoader;
 import com.vividpaintings.client.ImageSource;
+import com.vividpaintings.client.PaintingClient;
 import com.vividpaintings.client.UploadBatch;
 import com.vividpaintings.client.Uploader;
 import com.vividpaintings.image.ImageLimits;
 import com.vividpaintings.painting.GalleryEntry;
 import com.vividpaintings.painting.PaintingStyle;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
@@ -25,6 +28,9 @@ public class UploadMenu extends Menu {
     // The files offered by the file dialog
     private static final String[] PATTERNS = {"*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp", "*.gif"};
 
+    // The folder where Minecraft saves all screenshots, no matter in which world they were taken
+    private static final String SCREENSHOTS = "screenshots";
+
     // The longest path or URL
     private static final int MAX_SOURCE = 2048;
 
@@ -37,6 +43,9 @@ public class UploadMenu extends Menu {
     // Height of a row of the list
     private static final int ROW = 14;
 
+    // The text box for the tags starts behind the checkbox that hides the images
+    private static final int TAGS_X = 80;
+
     // Where the list or the image starts
     private static final int TOP = 64;
 
@@ -45,6 +54,7 @@ public class UploadMenu extends Menu {
     // The settings for everything that is uploaded
     private Compression compression = Compression.NONE;
     private boolean hidden;
+    private String tags = ""; // Only for several images, as a single one can be changed right after the upload
 
     // A single image
     private ImageSource image; // Null if there is none
@@ -129,9 +139,13 @@ public class UploadMenu extends Menu {
         int total = total();
         uploadButton = null;
         if (!(isSingle() && isRunning())) {
-            host.textBox(left + 1, 25, total - 150, 18, Text.of("path"), MAX_SOURCE, path, value -> path = value);
-            host.button(left + total - 144, 24, 50, Text.of("load"), () -> load(path));
-            host.button(left + total - 90, 24, 90, Text.of("choose_files"), () -> host.chooseFiles(Text.of("choose_files"), PATTERNS, this::dropFiles));
+            host.textBox(left + 1, 25, total - 210, 18, Text.of("path"), MAX_SOURCE, path, value -> path = value);
+            host.button(left + total - 204, 24, 40, Text.of("load"), () -> load(path));
+            host.button(left + total - 160, 24, 78, Text.of("choose_files"), () -> chooseFiles(null));
+            Path screenshots = PaintingClient.platform().gameDirectory().resolve(SCREENSHOTS);
+            boolean exists = Files.isDirectory(screenshots);
+            host.button(left + total - 78, 24, 78, Text.of("screenshots"), () -> chooseFiles(screenshots))
+                    .setHint(Text.of(exists ? "screenshots_hint" : "screenshots_missing")).setEnabled(exists);
         }
 
         if (isSingle()) {
@@ -201,7 +215,10 @@ public class UploadMenu extends Menu {
         } else {
             addCompression(left, height - 74, half, false);
             addHidden(left, bottom - 24);
-            host.button(left, bottom, half, Text.of("upload_all", batch.items().size()), () -> batch.start(limits, compression, hidden))
+            host.textBox(left + TAGS_X + 1, bottom - 23, total - TAGS_X - 2, 18, Text.of("tags_all"), GalleryEntry.MAX_TAG_TEXT, tags, value -> tags = value)
+                    .setHint(Text.of("tags_all_hint", GalleryEntry.MAX_TAGS));
+            host.button(left, bottom, half, Text.of("upload_all", batch.items().size()),
+                            () -> batch.start(limits, compression, hidden, GalleryEntry.parseTags(tags)))
                     .setEnabled(!batch.items().isEmpty());
             host.button(left + half + 4, bottom, half, Text.of("back"), this::close);
         }
@@ -240,6 +257,14 @@ public class UploadMenu extends Menu {
     }
 
     // ---------- Choosing images ----------
+
+    /**
+     * Helper to open the file dialog
+     * @param folder The folder to start with, null if it does not matter
+     */
+    private void chooseFiles(Path folder) {
+        host.chooseFiles(Text.of("choose_files"), PATTERNS, folder, this::dropFiles);
+    }
 
     /**
      * Load an image from a path or URL
@@ -396,7 +421,7 @@ public class UploadMenu extends Menu {
         error = null;
         batch = new UploadBatch();
         batch.add(prepared, name, side);
-        batch.start(limits, compression, hidden);
+        batch.start(limits, compression, hidden, Collections.emptyList());
         host.rebuild();
     }
 

@@ -9,22 +9,25 @@ import com.vividpaintings.client.gui.MenuScreen;
 import com.vividpaintings.client.gui.Text;
 import com.vividpaintings.client.tile.AtlasTexture;
 import com.vividpaintings.client.tile.PageTexture;
+import com.vividpaintings.entity.PaintingBlocks;
 import com.vividpaintings.entity.PaintingEntity;
+import com.vividpaintings.entity.WandItem;
 import com.vividpaintings.network.Network;
-import com.vividpaintings.painting.PaintingStyle;
+import com.vividpaintings.network.Packets;
+import com.vividpaintings.painting.Wand;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.RenderType;
-import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.item.Items;
-import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.RenderShape;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.BlockHitResult;
@@ -34,7 +37,6 @@ import org.joml.Vector3d;
 import org.lwjgl.glfw.GLFW;
 
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -47,6 +49,9 @@ public final class GameClient implements ClientPlatform {
 
     // How far away a painting can be to mute it, in blocks
     private static final double MUTE_DISTANCE = 128;
+
+    // Where the wand was in the hotbar when the player chose its mode
+    private static int wandSlot;
 
     private final Minecraft minecraft = Minecraft.getInstance();
 
@@ -131,20 +136,11 @@ public final class GameClient implements ClientPlatform {
     }
 
     /**
-     * Get all blocks that players can get as an item and that are visible
+     * Get all blocks that a painting can be made of and that really have a texture
      */
     @Override
     public List<String> blocks() {
-        List<String> blocks = new ArrayList<>();
-        for (Block block : BuiltInRegistries.BLOCK) {
-            if (block.asItem() == Items.AIR || block.defaultBlockState().getRenderShape() == RenderShape.INVISIBLE) continue;
-
-            String id = BuiltInRegistries.BLOCK.getKey(block).toString();
-            if (PaintingStyle.isBlock(id) && BlockLook.of(id).isVisible()) {
-                blocks.add(id);
-            }
-        }
-        return blocks;
+        return PaintingBlocks.ids().stream().filter(id -> BlockLook.of(id).isVisible()).toList();
     }
 
     @Override
@@ -158,10 +154,15 @@ public final class GameClient implements ClientPlatform {
     }
 
     /**
-     * Has to be called 20 times per second, checks our key
+     * Has to be called 20 times per second before Minecraft handles the clicks of the player
      */
     public static void tick() {
+        // 1. A click must already have the new mode
         Minecraft minecraft = Minecraft.getInstance();
+        sendWandMode(minecraft);
+        keepWandMode(minecraft);
+
+        // 2. Check our key
         while (MUTE_KEY.consumeClick()) {
             if (minecraft.player != null && minecraft.screen == null) {
                 PaintingClient.openMuteMenu(lookedAt(minecraft));
@@ -193,11 +194,12 @@ public final class GameClient implements ClientPlatform {
     }
 
     /**
-     * Start to move a painting with the wand
+     * Start to move or to scale a painting with the wand
+     * @param scales Whether to change its size
      */
-    public static void startDrag(PaintingEntity painting) {
+    public static void startDrag(PaintingEntity painting, boolean scales) {
         LocalPlayer player = Minecraft.getInstance().player;
-        PaintingClient.startDrag(painting, toVector(player.getEyePosition()), toVector(player.getLookAngle()));
+        PaintingClient.startDrag(painting, toVector(player.getEyePosition()), toVector(player.getLookAngle()), scales);
     }
 
     /**
@@ -208,6 +210,83 @@ public final class GameClient implements ClientPlatform {
         if (user == Minecraft.getInstance().player) {
             PaintingClient.drag(toVector(user.getEyePosition()), toVector(user.getLookAngle()));
         }
+    }
+
+    /**
+     * Open the menu where the player chooses what the wand in the main hand does
+     */
+    public static void openWandMenu() {
+        Wand.Mode current = WandItem.dataOf(Minecraft.getInstance().player.getMainHandItem()).mode();
+        PaintingClient.openWandMenu(current, mode -> setWandMode(mode, WandItem.modeText(mode)));
+    }
+
+    /**
+     * Switch the mode of the wand instead of the slot of the hotbar, if the player sneaks with a wand in the main hand
+     * @param direction Above 0 if the mouse wheel was turned up
+     * @return          true if the hotbar has to stay as it is
+     */
+    public static boolean scrollWand(Player player, double direction) {
+        // In singleplayer the server could also have a reason to select another slot
+        if (player != Minecraft.getInstance().player || !player.isShiftKeyDown()) return false;
+        if (!(player.getMainHandItem().getItem() instanceof WandItem)) return false;
+        // Do not change the mode while the player drags a painting
+        if (direction == 0 || player.isUsingItem()) return true;
+
+        keepWandMode(Minecraft.getInstance());
+        Wand.Mode mode = WandItem.dataOf(player.getMainHandItem()).mode().next(direction > 0 ? -1 : 1);
+        setWandMode(mode, WandItem.switchedText(mode));
+        return true;
+    }
+
+    /**
+     * A helper function to change the mode of the wand in the main hand
+     * @param message Shown above the hotbar
+     */
+    private static void setWandMode(Wand.Mode mode, Component message) {
+        Minecraft minecraft = Minecraft.getInstance();
+        ItemStack stack = minecraft.player.getMainHandItem();
+        // It could have disappeared while the menu was open
+        if (!(stack.getItem() instanceof WandItem)) return;
+
+        // Do not wait for the answer of the server, as the next turn of the wheel starts from here
+        WandItem.setData(stack, WandItem.dataOf(stack).withMode(mode));
+        minecraft.gui.setOverlayMessage(message, false);
+        PaintingClient.wandSwitch().choose(mode);
+        wandSlot = minecraft.player.getInventory().selected;
+    }
+
+    /**
+     * A helper function to keep the newest mode of the wand, as the server can still send an older one, see `WandSwitch`
+     */
+    private static void keepWandMode(Minecraft minecraft) {
+        // 1. The player could also have another wand now, for example from the inventory
+        boolean same = minecraft.screen == null && minecraft.player != null && minecraft.player.getInventory().selected == wandSlot &&
+                       minecraft.player.getMainHandItem().getItem() instanceof WandItem;
+        if (!same) {
+            PaintingClient.wandSwitch().forget();
+            return;
+        }
+
+        // 2. Everything else on the item is newer on the server, so only change the mode
+        ItemStack stack = minecraft.player.getMainHandItem();
+        Wand wand = WandItem.dataOf(stack);
+        Wand.Mode mode = PaintingClient.wandSwitch().correct(wand.mode());
+        if (wand.mode() != mode) {
+            WandItem.setData(stack, wand.withMode(mode));
+        }
+    }
+
+    /**
+     * A helper function to tell the server about the new mode, if there is one
+     */
+    private static void sendWandMode(Minecraft minecraft) {
+        if (minecraft.player == null) return;
+        Packets.WandMode packet = PaintingClient.wandSwitch().next(System.nanoTime());
+        if (packet == null) return;
+
+        // Minecraft sends the selected slot too late if the player just switched to the wand
+        minecraft.player.connection.send(new ServerboundSetCarriedItemPacket(minecraft.player.getInventory().selected));
+        PaintingClient.send(packet);
     }
 
     /**

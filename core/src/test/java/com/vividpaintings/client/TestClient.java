@@ -6,6 +6,7 @@ import com.vividpaintings.client.gui.TestHost;
 import com.vividpaintings.client.gui.Text;
 import com.vividpaintings.client.render.SlidePlayer;
 import com.vividpaintings.client.tile.AtlasTexture;
+import com.vividpaintings.client.tile.ClientImages;
 import com.vividpaintings.network.Packets;
 import com.vividpaintings.network.Protocol;
 import com.vividpaintings.painting.Artwork;
@@ -13,6 +14,8 @@ import com.vividpaintings.painting.GridPos;
 import com.vividpaintings.painting.Obstruction;
 import com.vividpaintings.painting.PaintingShape;
 import com.vividpaintings.painting.PaintingState;
+import com.vividpaintings.painting.SlidePosition;
+import com.vividpaintings.painting.Wand;
 import com.vividpaintings.server.PaintingServer;
 import com.vividpaintings.server.Permission;
 import com.vividpaintings.server.ServerPlatform;
@@ -30,6 +33,7 @@ import java.util.Queue;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ExecutionException;
 import java.util.function.BooleanSupplier;
 
 public final class TestClient implements ClientPlatform {
@@ -54,6 +58,7 @@ public final class TestClient implements ClientPlatform {
     public static final class Painting implements ClientPainting, WorldPainting {
         // What the client sees can change at any time
         public int slide;
+        public long since;
         public int fastestSlides = 5;
         public long worldTime;
 
@@ -141,8 +146,17 @@ public final class TestClient implements ClientPlatform {
         }
 
         @Override
-        public int slide() {
-            return slide;
+        public SlidePosition slidePosition() {
+            return new SlidePosition(slide, since);
+        }
+
+        /**
+         * Show another image right away, the tests do not need a time for that
+         */
+        @Override
+        public String showPage(int index) {
+            slide = index;
+            return null;
         }
 
         @Override
@@ -201,6 +215,22 @@ public final class TestClient implements ClientPlatform {
             @Override
             public Path directory() {
                 return directory.resolve("server");
+            }
+
+            /**
+             * Get the folder of a modpack, the tests can add images to it
+             */
+            @Override
+            public Path presets() {
+                return directory.resolve("presets");
+            }
+
+            /**
+             * There are no blocks to choose from
+             */
+            @Override
+            public List<String> blocks() {
+                return Collections.emptyList();
             }
 
             /**
@@ -306,6 +336,13 @@ public final class TestClient implements ClientPlatform {
         public WorldPainting findPainting(int entity) {
             return hanging;
         }
+
+        /**
+         * The player has no wand
+         */
+        @Override
+        public void setWandMode(Wand.Mode mode) {
+        }
     };
 
     public PaintingServer server() {
@@ -380,8 +417,20 @@ public final class TestClient implements ClientPlatform {
      * Leave the world and stop the server
      */
     public void close() {
+        // 1. This also handles everything that the server sent before
         PaintingClient.disconnected();
         work();
+
+        // 2. Images that were just opened in the background have to be closed as well, otherwise the temporary folder can not be deleted
+        try {
+            ClientImages.get().worker().submit(() -> {
+            }).get();
+        } catch (InterruptedException | ExecutionException e) {
+            throw new IllegalStateException(e);
+        }
+        work();
+
+        // 3. Nobody is left now
         server.close();
         PaintingClient.start(null);
     }

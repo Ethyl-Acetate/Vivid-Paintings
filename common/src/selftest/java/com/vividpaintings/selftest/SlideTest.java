@@ -79,7 +79,7 @@ final class SlideTest {
         UploadBatch batch = new UploadBatch();
         test.onClient(() -> {
             batch.add(IntStream.range(0, COUNT).mapToObj(i -> ImageSource.of(test.images.resolve("photo_%02d.jpg".formatted(i)).toString())).toList());
-            batch.start(SelfTest.LIMITS, Compression.NONE, false);
+            batch.start(SelfTest.LIMITS, Compression.NONE, false, List.of());
             return null;
         });
         test.waitUntil("uploads for the slideshows", () -> !batch.isRunning());
@@ -103,7 +103,7 @@ final class SlideTest {
     private void change(PaintingEntity painting, int first, int count, Slideshow.Mode mode, int interval) throws Exception {
         List<Slide> slides = IntStream.range(first, first + count).mapToObj(i -> photos.get(i % COUNT)).toList();
         test.onServer(() -> {
-            PaintingData data = painting.state().data().withUpgrade(PaintingData.Upgrade.SLIDESHOW).withSlides(slides, mode, interval);
+            PaintingData data = painting.state().data().withUpgrade(PaintingData.Upgrade.SLIDESHOW).withSlides(slides, Slideshow.of(mode, interval));
             painting.setState(painting.state().withData(data));
             return null;
         });
@@ -268,7 +268,7 @@ final class SlideTest {
             SelfTest.LOGGER.info("RESULT time until the next slide: {} ms", (System.nanoTime() - start) / 1000000);
             test.command(lever + "false]");
             SelfTest.pause(300);
-            correct &= painting.slide() == i % 4;
+            correct &= painting.page() == i % 4;
         }
         check("slides with a lever", correct);
         test.screenshot("slides_redstone");

@@ -6,8 +6,12 @@ import com.vividpaintings.VividPaintings;
 import com.vividpaintings.client.ConfigScreens;
 import com.vividpaintings.client.GameClient;
 import com.vividpaintings.client.PaintingClient;
+import com.vividpaintings.client.gui.ImageTooltip;
+import com.vividpaintings.client.render.PaintingGhost;
 import com.vividpaintings.client.render.PaintingRenderer;
+import com.vividpaintings.client.render.TranslucentPaintings;
 import com.vividpaintings.command.GameCommands;
+import com.vividpaintings.entity.PaintingImage;
 import com.vividpaintings.network.Network;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.RenderType;
@@ -25,7 +29,9 @@ import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.EntityRenderersEvent;
 import net.neoforged.neoforge.client.event.RegisterClientCommandsEvent;
+import net.neoforged.neoforge.client.event.RegisterClientTooltipComponentFactoriesEvent;
 import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
+import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import net.neoforged.neoforge.client.gui.IConfigScreenFactory;
 import net.neoforged.neoforge.client.model.data.ModelData;
 import net.neoforged.neoforge.common.NeoForge;
@@ -40,9 +46,17 @@ public final class VividPaintingsNeoForgeClient {
         PaintingClient.start(new GameClient(VividPaintingsNeoForgeClient::blockLayer));
         modBus.addListener(EntityRenderersEvent.RegisterRenderers.class,
                 event -> event.registerEntityRenderer(Content.PAINTING_ENTITY, PaintingRenderer::new));
+        modBus.addListener(RegisterClientTooltipComponentFactoriesEvent.class, event -> event.register(PaintingImage.class, ImageTooltip::new));
         modBus.addListener(RegisterKeyMappingsEvent.class, event -> event.register(GameClient.MUTE_KEY));
+        NeoForge.EVENT_BUS.addListener(RenderLevelStageEvent.class, event -> {
+            if (event.getStage() == RenderLevelStageEvent.Stage.AFTER_ENTITIES) {
+                PaintingGhost.draw(event.getCamera());
+            } else if (event.getStage() == RenderLevelStageEvent.Stage.AFTER_TRANSLUCENT_BLOCKS) {
+                TranslucentPaintings.draw(event.getCamera());
+            }
+        });
         NeoForge.EVENT_BUS.addListener(ClientPlayerNetworkEvent.LoggingOut.class, event -> PaintingClient.disconnected());
-        NeoForge.EVENT_BUS.addListener(ClientTickEvent.Post.class, event -> GameClient.tick());
+        NeoForge.EVENT_BUS.addListener(ClientTickEvent.Pre.class, event -> GameClient.tick());
         NeoForge.EVENT_BUS.addListener(RegisterClientCommandsEvent.class, event -> event.getDispatcher().register(
                 GameCommands.<CommandSourceStack>client(source -> new GameCommands.Output(text -> source.sendSuccess(() -> text, false), source::sendFailure))));
 

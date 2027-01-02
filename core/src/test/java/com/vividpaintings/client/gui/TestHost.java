@@ -4,6 +4,7 @@ package com.vividpaintings.client.gui;
 import com.vividpaintings.client.ClientPlatform;
 import com.vividpaintings.client.tile.AtlasTexture;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
@@ -16,6 +17,7 @@ public final class TestHost implements MenuHost, Canvas {
     private final int height;
     private final List<Widget> widgets = new ArrayList<>();
     private final List<String> texts = new ArrayList<>(); // Everything that was drawn last
+    private Path folder; // The one where the last file dialog started, null if there was none
 
     /**
      * Any kind of widget
@@ -30,6 +32,8 @@ public final class TestHost implements MenuHost, Canvas {
         Runnable onClick;
         IntConsumer onSlide;
         Consumer<String> onType;
+        Consumer<Boolean> onToggle;
+        boolean checked;
 
         /**
          * Constructor
@@ -87,6 +91,15 @@ public final class TestHost implements MenuHost, Canvas {
         public void slide(int value) {
             if (!enabled) throw new AssertionError("The widget " + label + " is disabled");
             onSlide.accept(value);
+        }
+
+        /**
+         * Click on a checkbox
+         */
+        public void toggle() {
+            if (!enabled) throw new AssertionError("The widget " + label + " is disabled");
+            checked = !checked;
+            onToggle.accept(checked);
         }
 
         /**
@@ -206,7 +219,10 @@ public final class TestHost implements MenuHost, Canvas {
     @Override
     public Control checkbox(int x, int y, Text label, boolean value, Consumer<Boolean> onChange) {
         // The text needs some space as well
-        return add(x, y, 60, 17, label);
+        Widget widget = add(x, y, 60, 17, label);
+        widget.checked = value;
+        widget.onToggle = onChange;
+        return widget;
     }
 
     /**
@@ -221,10 +237,15 @@ public final class TestHost implements MenuHost, Canvas {
     }
 
     /**
-     * There is no window to choose files
+     * There is no window to choose files, only remember where it would start
      */
     @Override
-    public void chooseFiles(Text title, String[] patterns, Consumer<List<String>> onChosen) {
+    public void chooseFiles(Text title, String[] patterns, Path start, Consumer<List<String>> onChosen) {
+        folder = start;
+    }
+
+    public Path folder() {
+        return folder;
     }
 
     /**
@@ -263,6 +284,14 @@ public final class TestHost implements MenuHost, Canvas {
      */
     @Override
     public void centeredText(Text text, int x, int y, int color) {
+        texts.add(text.value());
+    }
+
+    /**
+     * Remember the text, so the tests can check it
+     */
+    @Override
+    public void rightText(Text text, int right, int y, int color) {
         texts.add(text.value());
     }
 

@@ -81,6 +81,12 @@ public abstract class Menu {
     }
 
     /**
+     * Handle that the mouse was moved while the left mouse button is pressed, only called after `click` had an effect
+     */
+    public void drag(double mouseX, double mouseY) {
+    }
+
+    /**
      * Handle that the mouse wheel was turned
      * @param direction 1 for down, -1 for up
      */

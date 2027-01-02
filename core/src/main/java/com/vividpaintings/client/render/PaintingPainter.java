@@ -71,10 +71,11 @@ public final class PaintingPainter {
     public interface Target {
         /**
          * Draw the following rectangles with a part of an image
-         * @param transparent Whether the image can have transparent pixels
+         * @param transparent Whether something behind the image can be visible
          * @param smooth      Whether pixels are blended when they are bigger than the ones of the screen
+         * @param color       Each pixel has to be multiplied with this color, as `0xAARRGGBB`
          */
-        void useImage(AtlasTexture texture, boolean transparent, boolean smooth);
+        void useImage(AtlasTexture texture, boolean transparent, boolean smooth, int color);
 
         /**
          * Draw the following rectangles with the texture of a block, texture coordinates from 0 to 1 cover the whole block
@@ -139,7 +140,8 @@ public final class PaintingPainter {
         layout = newLayout;
         ClientImage image = artwork.isBlank() || muted ? null : ClientImages.get().use(artwork);
         boolean loaded = image != null && image.finestLevel() >= 0;
-        boolean covered = loaded && !artwork.alpha() && layout.isCovered();
+        boolean transparentImage = artwork.alpha() || style.coloring().isTranslucent();
+        boolean covered = loaded && !transparentImage && layout.isCovered();
         // A transparent background needs an image, as a painting must never be completely invisible.
         // If the image hides the whole canvas, only its edges are visible. They would be in the way when looking from behind
         boolean transparent = style.background().equals(PaintingStyle.TRANSPARENT);
@@ -164,14 +166,14 @@ public final class PaintingPainter {
         double halfWidth = layout.width() / 2;
         double halfHeight = layout.height() / 2;
         if (hasCanvas) {
-            useBackground(transparent ? PaintingStyle.CANVAS : style.background(), artwork.alpha() && !parts.isEmpty());
+            useBackground(transparent ? PaintingStyle.CANVAS : style.background(), transparentImage && !parts.isEmpty());
             drawBox(-halfWidth, -halfHeight, back, halfWidth, halfHeight, parts.isEmpty() ? front : front - gap, parts.isEmpty() || !covered);
         }
 
         // 4. Draw the frame around it. Without a canvas its inner sides can be visible through the image, so it has to be there first
         if (style.hasFrame()) {
             plain = false;
-            target.useBlock(style.frame(), !hasCanvas && artwork.alpha());
+            target.useBlock(style.frame(), !hasCanvas && transparentImage);
             double w = layout.frame();
             double depth = PaintingShape.THICKNESS / 2 + FRAME_DEPTH;
             drawBox(-halfWidth - w, halfHeight, back, halfWidth + w, halfHeight + w, depth, true);
@@ -183,8 +185,9 @@ public final class PaintingPainter {
         // 5. Draw the image
         boolean smooth = style.filter() == PaintingStyle.Filter.SMOOTH ||
                          style.filter() == PaintingStyle.Filter.DEFAULT && Config.client().smoothCloseUp;
+        int color = style.coloring().color();
         for (Part part : parts) {
-            target.useImage(part.tile.texture(), artwork.alpha(), smooth);
+            target.useImage(part.tile.texture(), transparentImage, smooth, color);
             drawPart(part, front);
         }
 
@@ -193,7 +196,7 @@ public final class PaintingPainter {
             int root = Pyramid.topLevel(artwork.width(), artwork.height());
             Tile tile = ClientImages.get().tiles().want(image, root, 0, 0, PRIORITY_ROOT, ClientImages.get().frame());
             if (tile.isReady()) {
-                target.useImage(tile.texture(), false, smooth);
+                target.useImage(tile.texture(), false, smooth, color);
                 drawPart(new Part(tile, root, 0, 0), fromBehind ? front + gap : front - gap);
             }
         }

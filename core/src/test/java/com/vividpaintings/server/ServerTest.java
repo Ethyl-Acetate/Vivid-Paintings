@@ -5,12 +5,15 @@ import com.vividpaintings.Config;
 import com.vividpaintings.ConfigOption;
 import com.vividpaintings.image.Hash;
 import com.vividpaintings.image.ImageCodec;
+import com.vividpaintings.image.ImageFile;
 import com.vividpaintings.image.PixelBuffer;
 import com.vividpaintings.network.Packet;
 import com.vividpaintings.network.Packets;
 import com.vividpaintings.network.Protocol;
 import com.vividpaintings.painting.Artwork;
 import com.vividpaintings.painting.BannedImage;
+import com.vividpaintings.painting.Coloring;
+import com.vividpaintings.painting.CropWindow;
 import com.vividpaintings.painting.GalleryEntry;
 import com.vividpaintings.painting.GallerySearch;
 import com.vividpaintings.painting.GridPos;
@@ -19,9 +22,11 @@ import com.vividpaintings.painting.PaintingData;
 import com.vividpaintings.painting.PaintingShape;
 import com.vividpaintings.painting.PaintingState;
 import com.vividpaintings.painting.PaintingStyle;
+import com.vividpaintings.painting.Quota;
 import com.vividpaintings.painting.Side;
 import com.vividpaintings.painting.Slide;
 import com.vividpaintings.painting.Slideshow;
+import com.vividpaintings.painting.SpaceFinder;
 import com.vividpaintings.painting.Wand;
 import org.joml.Vector3d;
 import org.junit.jupiter.api.AfterEach;
@@ -29,6 +34,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -44,6 +52,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Queue;
 import java.util.Random;
 import java.util.Set;
@@ -53,12 +62,14 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import javax.imageio.ImageIO;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ServerTest {
@@ -67,6 +78,7 @@ class ServerTest {
 
     private final Queue<Runnable> tasks = new ConcurrentLinkedQueue<>();
     private final List<Player> players = new ArrayList<>();
+    private final List<FoundPainting> hanging = new ArrayList<>(); // What the commands can find
     private PaintingServer server;
     private long time;
 
@@ -79,10 +91,16 @@ class ServerTest {
             int[] pixels = new int[width * height];
             Arrays.setAll(pixels, i -> random.nextInt() | 0xFF000000);
             PixelBuffer original = new PixelBuffer(width, height, pixels);
-            byte[] file = ImageCodec.encodePng(original);
-            boolean small = Math.max(width, height) <= 1024;
+            return from(original, ImageCodec.encodePng(original));
+        }
+
+        /**
+         * Use an existing file
+         */
+        private static Image from(PixelBuffer original, byte[] file) throws IOException {
+            boolean small = Math.max(original.width(), original.height()) <= 1024;
             byte[] preview = small ? new byte[0] : ImageCodec.encodePng(original.half());
-            return new Image(new Artwork(Hash.of(file), small ? "" : Hash.of(preview), width, height, false), file, preview);
+            return new Image(new Artwork(Hash.of(file), small ? "" : Hash.of(preview), original.width(), original.height(), false), file, preview);
         }
 
         private byte[] all() {
@@ -102,6 +120,8 @@ class ServerTest {
         private Predicate<GridPos> land = place -> true; // Where the player may build
         private double reach = Double.MAX_VALUE; // From the starting point
         private final List<PaintingShape> others = new ArrayList<>();
+        private final SlideSwitch slides = new SlideSwitch();
+        private long worldTime;
         private boolean editable = true;
         private boolean claimed;
 
@@ -129,6 +149,15 @@ class ServerTest {
         @Override
         public List<PaintingShape> neighbors(PaintingShape area) {
             return others.stream().filter(other -> overlap(area, other)).toList();
+        }
+
+        /**
+         * Some time passes between two commands, as they can not be used faster than the slideshow allows
+         */
+        @Override
+        public String showPage(int index) {
+            worldTime += 20;
+            return slides.showPage(state.data(), index, worldTime, 5);
         }
 
         private static boolean overlap(PaintingShape a, PaintingShape b) {
@@ -184,8 +213,11 @@ class ServerTest {
         private final Set<String> visible = new HashSet<>();
         private final Map<Integer, Painting> paintings = new HashMap<>();
         private final Map<Permission, Boolean> decided = new EnumMap<>(Permission.class); // By a mod for permissions
+        private final Map<QuotaLimit, Integer> limits = new EnumMap<>(QuotaLimit.class); // Set by such a mod
+        private Wand.Mode wandMode;
         private int level;
         private byte[] upload; // Sent as soon as the server asks for it
+        private List<String> tags = List.of(); // For all following uploads
         private int sent;
         private int stopAfter = Integer.MAX_VALUE;
 
@@ -207,6 +239,16 @@ class ServerTest {
         @Override
         public boolean hasPermission(Permission permission) {
             return decided.getOrDefault(permission, level >= permission.level());
+        }
+
+        @Override
+        public OptionalInt findLimit(QuotaLimit limit) {
+            return limits.containsKey(limit) ? OptionalInt.of(limits.get(limit)) : OptionalInt.empty();
+        }
+
+        @Override
+        public void setWandMode(Wand.Mode mode) {
+            wandMode = mode;
         }
 
         @Override
@@ -256,7 +298,7 @@ class ServerTest {
             received.clear();
             upload = data;
             sent = 0;
-            say(new Packets.UploadStart(1, artwork, "pic", hidden, 2, 2, file.length, previewSize));
+            say(new Packets.UploadStart(1, artwork, "pic", hidden, 2, 2, tags, file.length, previewSize));
         }
 
         /**
@@ -373,6 +415,21 @@ class ServerTest {
             @Override
             public Path directory() {
                 return directory;
+            }
+
+            @Override
+            public Path presets() {
+                return directory.resolve("game/presets");
+            }
+
+            @Override
+            public Collection<FoundPainting> paintings() {
+                return hanging;
+            }
+
+            @Override
+            public List<String> blocks() {
+                return List.of("minecraft:stone", "minecraft:gold_block");
             }
 
             @Override
@@ -1050,11 +1107,7 @@ class ServerTest {
      * Helper to create a wand in a certain mode
      */
     private static Wand wand(Wand.Mode mode) {
-        Wand wand = Wand.DEFAULT;
-        while (wand.mode() != mode) {
-            wand = wand.withNextMode();
-        }
-        return wand;
+        return Wand.DEFAULT.withMode(mode);
     }
 
     @Test
@@ -1099,7 +1152,7 @@ class ServerTest {
      */
     private GalleryEntry addPicture(String name, Player owner, int created, boolean hidden, String... tags) {
         Artwork artwork = new Artwork(Hash.of((name + created).getBytes(StandardCharsets.UTF_8)), "", 30, 20, false);
-        GalleryEntry entry = new GalleryEntry(UUID.randomUUID(), artwork, name, owner.id, owner.name, hidden, false, 3, 2, List.of(tags), created, 10, 0);
+        GalleryEntry entry = new GalleryEntry(UUID.randomUUID(), artwork, name, owner.id, owner.name, hidden, false, 3, 2, List.of(tags), created, 10, 0, "");
         server.gallery().put(entry);
         return entry;
     }
@@ -1507,7 +1560,7 @@ class ServerTest {
         assertEquals(List.of("new_report"), moderator.messages);
 
         // 3. A painting, the entry of its uploader is the right one
-        GalleryEntry copy = new GalleryEntry(UUID.randomUUID(), second.artwork(), "copy", carol.id, "Carol", false, false, 1, 1, List.of(), 9, 10, 0);
+        GalleryEntry copy = new GalleryEntry(UUID.randomUUID(), second.artwork(), "copy", carol.id, "Carol", false, false, 1, 1, List.of(), 9, 10, 0, "");
         server.gallery().put(copy);
         Painting painting = new Painting();
         alice.own(1, painting);
@@ -1571,14 +1624,14 @@ class ServerTest {
 
         // 1. Nothing works without the upgrade, but the client always gets an answer
         bob.received.clear();
-        bob.say(new Packets.EditSlides(3, 1, added(first, second), Slideshow.Mode.PULSE, 40));
+        bob.say(new Packets.EditSlides(3, 1, added(first, second), Slideshow.of(Slideshow.Mode.PULSE, 40)));
         assertEquals(List.of("slideshow_needed"), bob.errors);
         assertEquals(List.of(new Packets.PaintingEdited(3, painting.block, painting.state.data())), bob.received);
         assertEquals(1, painting.state.data().slideCount());
 
         // 2. Pictures that the player can not see are left out
         painting.state = painting.state.withData(painting.state.data().withUpgrade(PaintingData.Upgrade.SLIDESHOW));
-        bob.say(new Packets.EditSlides(4, 1, added(first, second, secret, own), Slideshow.Mode.PULSE, 40));
+        bob.say(new Packets.EditSlides(4, 1, added(first, second, secret, own), Slideshow.of(Slideshow.Mode.PULSE, 40)));
         assertEquals(List.of(Slide.of(first), Slide.of(second), Slide.of(own)), painting.state.data().slides());
         assertEquals(Slideshow.Mode.PULSE, painting.state.data().slideshow().mode());
         assertEquals(40, painting.state.data().slideshow().interval());
@@ -1587,28 +1640,28 @@ class ServerTest {
 
         // 3. Everyone who may edit it can move the images around, also if they could not add them
         server.gallery().put(second.withHidden(true));
-        bob.say(new Packets.EditSlides(5, 1, known(own, second, first, second, secret), Slideshow.Mode.SIGNAL, 1));
+        bob.say(new Packets.EditSlides(5, 1, known(own, second, first, second, secret), Slideshow.of(Slideshow.Mode.SIGNAL, 1)));
         assertEquals(List.of(Slide.of(own), Slide.of(second), Slide.of(first), Slide.of(second)), painting.state.data().slides());
         assertEquals(own.artwork(), painting.state.artwork());
 
         // 4. One image always stays
         PaintingState before = painting.state;
         for (List<Packets.SlideChoice> choices : List.of(known(), known(secret), added(secret))) {
-            bob.say(new Packets.EditSlides(6, 1, choices, Slideshow.Mode.TIMER, 1));
+            bob.say(new Packets.EditSlides(6, 1, choices, Slideshow.of(Slideshow.Mode.TIMER, 1)));
         }
         assertEquals(before, painting.state);
         assertEquals(List.of("slideshow_needed", "picture_gone", "picture_gone", "picture_gone"), bob.errors);
 
         // 5. Other players and protected land
         alice.paintings.put(1, painting);
-        alice.say(new Packets.EditSlides(7, 1, added(first), Slideshow.Mode.TIMER, 1));
+        alice.say(new Packets.EditSlides(7, 1, added(first), Slideshow.of(Slideshow.Mode.TIMER, 1)));
         assertEquals(List.of("not_owner"), alice.errors);
         painting.claimed = true;
-        bob.say(new Packets.EditSlides(8, 1, added(first), Slideshow.Mode.TIMER, 1));
+        bob.say(new Packets.EditSlides(8, 1, added(first), Slideshow.of(Slideshow.Mode.TIMER, 1)));
         assertEquals("protected", bob.errors.get(4));
         painting.claimed = false;
         painting.editable = false;
-        bob.say(new Packets.EditSlides(9, 1, added(first), Slideshow.Mode.TIMER, 1));
+        bob.say(new Packets.EditSlides(9, 1, added(first), Slideshow.of(Slideshow.Mode.TIMER, 1)));
         assertEquals(before, painting.state);
         painting.editable = true;
 
@@ -1620,8 +1673,8 @@ class ServerTest {
         int changes = 0;
         for (int i = 0; i < 200; i++) {
             PaintingState last = painting.state;
-            bob.say(new Packets.EditSlides(i, 1, known(first), Slideshow.Mode.TIMER, i + 1));
-            bob.say(new Packets.EditSlides(i, 1, known(first), Slideshow.Mode.PULSE, i + 1));
+            bob.say(new Packets.EditSlides(i, 1, known(first), Slideshow.of(Slideshow.Mode.TIMER, i + 1)));
+            bob.say(new Packets.EditSlides(i, 1, known(first), Slideshow.of(Slideshow.Mode.PULSE, i + 1)));
             changes += last.equals(painting.state) ? 0 : 1;
         }
         assertTrue(changes < 30, changes + " changes at once");
@@ -1636,7 +1689,7 @@ class ServerTest {
         List<Slide> slides = List.of(Slide.of(addPicture("a", alice, 1, false)), Slide.of(addPicture("b", alice, 2, false)));
         Painting source = new Painting();
         Painting target = new Painting();
-        source.state = source.state.withData(source.state.data().withUpgrade(PaintingData.Upgrade.SLIDESHOW).withSlides(slides, Slideshow.Mode.SIGNAL, 9));
+        source.state = source.state.withData(source.state.data().withUpgrade(PaintingData.Upgrade.SLIDESHOW).withSlides(slides, Slideshow.of(Slideshow.Mode.SIGNAL, 9)));
         alice.own(1, source);
         alice.own(2, target);
         Wand wand = server.useWand(alice, 1, wand(Wand.Mode.COPY));
@@ -1668,7 +1721,7 @@ class ServerTest {
         Painting painting = new Painting();
         alice.own(1, painting);
         painting.state = painting.state.withData(painting.state.data().withUpgrade(PaintingData.Upgrade.SLIDESHOW)
-                .withSlides(List.of(Slide.of(first), Slide.of(second)), Slideshow.Mode.TIMER, 20));
+                .withSlides(List.of(Slide.of(first), Slide.of(second)), Slideshow.of(Slideshow.Mode.TIMER, 20)));
         bob.paintings.put(1, painting);
         bob.visible.addAll(List.of(first.artwork().hash(), second.artwork().hash()));
 
@@ -1795,7 +1848,8 @@ class ServerTest {
         alice.received.clear();
         moderator.say(new Packets.ConfigChange(List.of(new Packets.Setting("maxImageSide", "100"), new Packets.Setting("megabytesPerSecondTotal", "0.5"))));
         assertTrue(moderator.find(Packets.ServerConfig.class).values().contains(new Packets.Setting("maxImageSide", "100")));
-        assertEquals(List.of(new Packets.ServerConfig(false, List.of())), alice.received);
+        // Everyone has to know the rules for paintings
+        assertEquals(List.of(new Packets.Rules(Config.server().maxAvoidBlocks), new Packets.ServerConfig(false, List.of())), alice.received);
         assertEquals(0.5, Config.server().megabytesPerSecondTotal);
         assertEquals("invalid", alice.upload(Image.of(101, 50, 50), false).error());
         assertEquals("", alice.upload(Image.of(100, 50, 50), false).error());
@@ -1876,7 +1930,7 @@ class ServerTest {
         assertEquals(List.of(), use(player, ""));
         assertEquals(List.of(), server.commands().suggest(player, "delete "));
         assertTrue(ServerCommands.isAllowed(console));
-        assertEquals(9, use(console, "").size());
+        assertEquals(12, use(console, "").size());
 
         // 2. Find the hash, also of hidden pictures
         assertEquals(3, server.gallery().all().size());
@@ -1983,6 +2037,593 @@ class ServerTest {
         assertEquals(List.of("edit.own", "edit.others"), server.commands().suggest(console, "permission edit"));
     }
 
+    /**
+     * Mods for permissions can give each player their own limits
+     */
+    @Test
+    void limitsDependOnThePlayer() throws Exception {
+        Config.server().maxImagesPerPlayer = 2;
+        Config.server().maxMegabytesPerPlayer = 1;
+        Player alice = new Player("Alice");
+        Player bob = new Player("Bob");
+
+        // 1. Without an own limit the settings count
+        for (Player player : List.of(alice, bob)) {
+            for (int i = 0; i < 2; i++) {
+                assertEquals("", player.upload(Image.of(30, 30, 80 + i), false).error());
+            }
+            assertEquals("too_many", player.upload(Image.of(30, 30, 82), false).error());
+        }
+        long size = server.gallery().sizeOf(alice.id);
+        assertEquals(new Quota(2, size, 2, 1), alice.page().quota());
+
+        // 2. Only one of the limits can be different as well
+        alice.limits.put(QuotaLimit.IMAGES, 3);
+        assertEquals(new Quota(2, size, 3, 1), alice.page().quota());
+        assertEquals("", alice.upload(Image.of(30, 30, 82), false).error());
+        assertEquals("too_many", alice.upload(Image.of(30, 30, 83), false).error());
+        assertEquals("too_many", bob.upload(Image.of(30, 30, 82), false).error());
+        alice.limits.put(QuotaLimit.IMAGES, 10);
+        // Random noise needs 3 bytes per pixel
+        assertEquals("quota", alice.upload(Image.of(600, 600, 84), false).error());
+        alice.limits.put(QuotaLimit.MEGABYTES, 50);
+        assertEquals("", alice.upload(Image.of(600, 600, 84), false).error());
+
+        // 3. A limit that got lower deletes nothing, and a negative one is the same as none
+        alice.limits.put(QuotaLimit.IMAGES, 0);
+        assertEquals("too_many", alice.upload(Image.of(30, 30, 85), false).error());
+        assertEquals(4, alice.page().quota().images());
+        alice.limits.put(QuotaLimit.IMAGES, -1);
+        assertEquals(2, alice.page().quota().maxImages());
+
+        // 4. Numbers that were set by a mod
+        assertEquals(OptionalInt.of(50), QuotaLimit.parse(" 50 "));
+        for (String invalid : List.of("", "many", "1.5", "99999999999")) {
+            assertEquals(OptionalInt.empty(), QuotaLimit.parse(invalid));
+        }
+    }
+
+    /**
+     * Helper to add a file to the folder of the modpack
+     */
+    private void addPreset(String name, byte[] file) throws IOException {
+        Path path = directory.resolve("game/presets").resolve(name);
+        Files.createDirectories(path.getParent());
+        Files.write(path, file);
+    }
+
+    /**
+     * Helper to start the server again and wait until all presets were added
+     * @return the names of all pictures in the gallery
+     */
+    private List<String> loadPresets(int expected) {
+        restart();
+        waitFor(() -> server.gallery().all().size() >= expected);
+        // Nothing more may follow
+        for (int i = 0; i < 100; i++) {
+            work();
+        }
+        return server.gallery().all().stream().map(GalleryEntry::name).sorted().toList();
+    }
+
+    /**
+     * Images of a modpack are in the gallery of each new world
+     */
+    @Test
+    void presetsAreImportedOnce() throws Exception {
+        Image small = Image.of(200, 100, 90);
+        Image large = Image.of(1500, 900, 91);
+        addPreset("small.png", small.file);
+        addPreset("more/large.PNG", large.file);
+        // The same image again, and a file with something else behind the image
+        addPreset("more/copy.png", small.file);
+        addPreset("readme.txt", "No image".getBytes(StandardCharsets.UTF_8));
+        addPreset("broken.png", Arrays.copyOf(small.file, 500));
+
+        // 1. Both of them belong to nobody, and the preview was created
+        assertEquals(2, loadPresets(2).size());
+        GalleryEntry entry = server.gallery().all().stream().filter(other -> other.name().equals("large")).findFirst().orElseThrow();
+        assertTrue(entry.isPreset() && entry.isPublic());
+        assertEquals(new Artwork(large.artwork.hash(), large.artwork.preview(), 1500, 900, false), entry.artwork());
+        assertEquals(5, entry.width());
+        assertEquals(3, entry.height());
+
+        // 2. Everyone can use them, but they do not count for anybody, and only moderators can delete them
+        Player alice = new Player("Alice");
+        assertEquals(2, alice.page().entries().size());
+        assertEquals(0, alice.page().quota().images());
+        assertArrayEquals(large.file, alice.download(large.artwork.hash()));
+        assertArrayEquals(large.preview, alice.download(large.artwork.preview()));
+        alice.edit(entry, Packets.GalleryEdit.Action.DELETE);
+        alice.say(new Packets.GalleryUpdate(entry.id(), "mine", 1, 1, List.of()));
+        alice.say(new Packets.EditTags(List.of(entry.id()), List.of("mine"), List.of()));
+        assertEquals(entry, server.gallery().get(entry.id()));
+
+        // 3. They are not cleaned up, and a restart does not add them again
+        Typist console = new Typist("Server", 4, null);
+        use(console, "cleanup");
+        waitFor(() -> !console.answers.isEmpty());
+        assertEquals(List.of("command.cleaned_up[0]"), console.answers);
+        assertEquals(2, loadPresets(2).size());
+        assertArrayEquals(large.file, alice.download(large.artwork.hash()));
+
+        // 4. Deleted ones never come back, but new files are still added
+        Player moderator = new Player("Admin");
+        moderator.level = 2;
+        moderator.edit(entry, Packets.GalleryEdit.Action.DELETE);
+        addPreset("new.png", Image.of(50, 50, 92).file);
+        List<String> names = loadPresets(2);
+        assertEquals(2, names.size());
+        assertFalse(names.contains("large"));
+        assertTrue(names.contains("new"));
+
+        // 5. A banned one is not added in another world either
+        addPreset("bad.png", Image.of(60, 60, 93).file);
+        server.moderation().ban(Operator.of(moderator), Image.of(60, 60, 93).artwork.hash());
+        assertEquals(names, loadPresets(2));
+
+        // 6. Both hashes of the large image are gone, the others are still here
+        assertEquals(Set.of(small.artwork.hash(), Image.of(50, 50, 92).artwork.hash()),
+                files().stream().filter(name -> !name.contains(".")).collect(Collectors.toSet()));
+    }
+
+    /**
+     * A world that was given to someone else still contains all pictures, as nothing is stored outside of it
+     */
+    @Test
+    void worldsCanMoveToAnotherComputer() throws Exception {
+        // 1. Create a world with an image of the modpack and one of a player
+        Image preset = Image.of(1500, 900, 94);
+        Image own = Image.of(1200, 800, 95);
+        addPreset("preset.png", preset.file);
+        loadPresets(1);
+        assertEquals("", new Player("Alice").upload(own, false).error());
+        List<GalleryEntry> entries = new Player("Alice").page().entries();
+        assertEquals(2, entries.size());
+        server.close();
+
+        // 2. Copy only the world, the other computer does not have the folder with the preset images
+        Path other = Files.createDirectories(directory.resolve("other"));
+        List<Path> world;
+        try (Stream<Path> paths = Files.walk(directory)) {
+            world = paths.filter(path -> !path.startsWith(other) && !path.startsWith(directory.resolve("game"))).toList();
+        }
+        for (Path path : world) {
+            Path target = other.resolve(directory.relativize(path).toString());
+            if (Files.isDirectory(path)) {
+                Files.createDirectories(target);
+            } else {
+                Files.copy(path, target);
+            }
+        }
+        directory = other;
+        tasks.clear();
+        start();
+
+        // 3. Another player can use everything there, also after unused files were deleted
+        Player bob = new Player("Bob");
+        Typist console = new Typist("Server", 4, null);
+        use(console, "cleanup");
+        waitFor(() -> !console.answers.isEmpty());
+        assertEquals(List.of("command.cleaned_up[0]"), console.answers);
+        assertEquals(entries, bob.page().entries());
+        assertEquals(0, bob.page().quota().images());
+        for (Image image : List.of(preset, own)) {
+            assertArrayEquals(image.file, bob.download(image.artwork.hash()));
+            assertArrayEquals(image.preview, bob.download(image.artwork.preview()));
+        }
+    }
+
+    /**
+     * Other formats are converted like in an upload, and the folder can be missing
+     */
+    @Test
+    void presetsAreConverted() throws Exception {
+        assertEquals(List.of(), loadPresets(0));
+        BufferedImage image = new BufferedImage(40, 30, BufferedImage.TYPE_INT_RGB);
+        image.setRGB(3, 4, 0x123456);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        assertTrue(ImageIO.write(image, "bmp", out));
+        addPreset("old format.bmp", out.toByteArray());
+        Config.server().maxImageSide = 100;
+        addPreset("too large.png", Image.of(101, 10, 94).file);
+
+        assertEquals(List.of("old format"), loadPresets(1));
+        Artwork artwork = server.gallery().all().iterator().next().artwork();
+        Player alice = new Player("Alice");
+        PixelBuffer pixels = ImageCodec.decode(ImageFile.check(alice.download(artwork.hash())));
+        assertEquals(0xFF123456, pixels.pixels()[4 * 40 + 3]);
+    }
+
+    /**
+     * Images that look like a banned one have to be approved first
+     */
+    @Test
+    void similarImagesNeedAReview() throws Exception {
+        Player alice = new Player("Alice");
+        Player bob = new Player("Bob");
+        Player moderator = new Player("Admin");
+        moderator.level = 2;
+        PixelBuffer bad = ellipses(900, 600, 1);
+        Image original = Image.from(bad, ImageCodec.encodePng(bad));
+        Image compressed = Image.from(bad, ImageFile.clean(ImageCodec.encodeJpeg(bad, 60)).data());
+        PixelBuffer scaled = bad.scaled(700, 467);
+        Image smaller = Image.from(scaled, ImageCodec.encodePng(scaled));
+        PixelBuffer good = ellipses(900, 600, 2);
+        Image other = Image.from(good, ImageCodec.encodePng(good));
+
+        // 1. Nothing is banned yet
+        GalleryEntry first = alice.upload(original, false).entry().orElseThrow();
+        assertFalse(first.pending());
+        moderator.edit(first, Packets.GalleryEdit.Action.BAN);
+        waitFor(() -> !server.moderation().banned().iterator().next().look().isEmpty());
+
+        // 2. The file is different, but it looks the same
+        moderator.messages.clear();
+        GalleryEntry again = bob.upload(compressed, false).entry().orElseThrow();
+        assertTrue(again.pending());
+        assertEquals(original.artwork.hash(), server.gallery().get(again.id()).similar());
+        assertEquals(List.of("new_similar"), moderator.messages);
+        // The uploader is not told why, otherwise it would be easy to try until it works
+        assertEquals("", again.similar());
+        assertEquals(List.of("pending"), bob.messages);
+        assertEquals(0, alice.page().entries().size());
+        assertEquals("", bob.page().entries().get(0).similar());
+
+        // 3. Moderators see which one it is, and decide
+        Packets.ReviewPage page = moderator.review(Packets.ReviewPage.Tab.PENDING);
+        assertEquals(original.artwork.hash(), page.similar().orElseThrow().hash());
+        assertEquals("pic", page.similar().get().name());
+        moderator.edit(again, Packets.GalleryEdit.Action.APPROVE);
+        assertEquals("", server.gallery().get(again.id()).similar());
+        assertEquals(1, alice.page().entries().size());
+        // The same file does not need another review
+        assertFalse(alice.upload(compressed, false).entry().orElseThrow().pending());
+
+        // 4. It still works after a restart, and others are not affected
+        restart();
+        assertTrue(alice.upload(smaller, false).entry().orElseThrow().pending());
+        assertFalse(alice.upload(other, false).entry().orElseThrow().pending());
+
+        // 5. It can be turned off
+        Config.server().bannedImageTolerance = 0;
+        PixelBuffer tiny = bad.scaled(300, 200);
+        assertFalse(alice.upload(Image.from(tiny, ImageCodec.encodePng(tiny)), false).entry().orElseThrow().pending());
+    }
+
+    /**
+     * Helper to create an image that is no random noise
+     */
+    private static PixelBuffer ellipses(int width, int height, int seed) {
+        BufferedImage image = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+        Graphics2D graphics = image.createGraphics();
+        Random random = new Random(seed);
+        for (int i = 0; i < 30; i++) {
+            graphics.setColor(new Color(random.nextInt(0x1000000)));
+            graphics.fillOval(random.nextInt(width) - 100, random.nextInt(height) - 100, 100 + random.nextInt(200), 100 + random.nextInt(200));
+        }
+        graphics.dispose();
+        return ImageCodec.toPixels(image);
+    }
+
+    /**
+     * Change the tags of many pictures at once
+     */
+    @Test
+    void tagsOfManyPicturesCanBeChanged() throws Exception {
+        Player alice = new Player("Alice");
+        Player bob = new Player("Bob");
+        GalleryEntry plain = addPicture("plain", alice, 1, false);
+        GalleryEntry full = addPicture("full", alice, 2, false, "a", "b", "c", "d", "e", "f", "g", "h");
+        GalleryEntry foreign = addPicture("foreign", bob, 3, false, "old");
+        List<UUID> all = List.of(plain.id(), full.id(), foreign.id(), plain.id(), UUID.randomUUID());
+
+        // 1. Pictures of others are left out, and a picture with too many tags does not change at all
+        alice.say(new Packets.EditTags(all, List.of("New", "a"), List.of("old", "b")));
+        assertEquals(List.of(new Packets.TagsEdited(2, List.of())), alice.received);
+        assertEquals(List.of("new", "a"), server.gallery().get(plain.id()).tags());
+        assertEquals(List.of("a", "c", "d", "e", "f", "g", "h", "new"), server.gallery().get(full.id()).tags());
+        assertEquals(foreign, server.gallery().get(foreign.id()));
+        alice.received.clear();
+        alice.say(new Packets.EditTags(all, List.of("x"), List.of()));
+        assertEquals(List.of(new Packets.TagsEdited(1, List.of("full"))), alice.received);
+        assertEquals(8, server.gallery().get(full.id()).tags().size());
+
+        // 2. Moderators can change all of them
+        bob.level = 2;
+        bob.say(new Packets.EditTags(all, List.of(), List.of("a", "x", "old", "new")));
+        assertEquals(List.of(new Packets.TagsEdited(3, List.of())), bob.received);
+        assertEquals(List.of(), server.gallery().get(plain.id()).tags());
+        assertEquals(List.of(), server.gallery().get(foreign.id()).tags());
+
+        // 3. Uploads have their tags right from the start
+        alice.tags = List.of("Landscape", "#sea", "landscape");
+        GalleryEntry uploaded = alice.upload(Image.of(30, 30, 95), false).entry().orElseThrow();
+        assertEquals(List.of("landscape", "sea"), uploaded.tags());
+        assertEquals(List.of("pic"), alice.search(new GallerySearch("", GallerySearch.Tab.ALL, GallerySearch.Sort.NEWEST, "sea")));
+    }
+
+    /**
+     * Nobody can change a locked painting by accident, and only the owner or a moderator can unlock it
+     */
+    @Test
+    void paintingsCanBeLocked() {
+        Player alice = new Player("Alice");
+        Player bob = new Player("Bob");
+        Painting painting = new Painting();
+        alice.own(1, painting);
+        bob.paintings.put(1, painting);
+        GalleryEntry entry = addPicture("a", alice, 1, false);
+
+        // 1. Others can not lock it
+        bob.say(new Packets.LockPainting(1));
+        server.useWand(bob, 1, wand(Wand.Mode.LOCK));
+        assertFalse(painting.state.data().locked());
+        assertEquals(List.of("not_owner", "not_owner"), bob.errors);
+        painting.claimed = true;
+        alice.say(new Packets.LockPainting(1));
+        assertFalse(painting.state.data().locked());
+        painting.claimed = false;
+        alice.say(new Packets.LockPainting(1));
+        assertTrue(painting.state.data().locked());
+        assertEquals(List.of("locked"), alice.messages);
+
+        // 2. Nothing works anymore, also not for its owner or a moderator
+        bob.level = 2;
+        assertFalse(canEdit(alice, painting));
+        assertFalse(canEdit(bob, painting));
+        PaintingState before = painting.state;
+        alice.errors.clear();
+        alice.use(1, entry);
+        alice.say(new Packets.EditSlides(1, 1, added(entry), Slideshow.NONE));
+        // The menu could still have been open
+        alice.say(new Packets.LockPainting(1));
+        for (Wand.Mode mode : Wand.Mode.values()) {
+            if (mode != Wand.Mode.LOCK && !mode.copies()) {
+                server.useWand(alice, 1, wand(mode).withBlock("minecraft:stone"));
+            }
+        }
+        assertEquals(before, painting.state);
+        assertEquals(Set.of("locked"), new HashSet<>(alice.errors));
+        assertEquals(10, alice.errors.size());
+
+        // 3. Only the wand unlocks it
+        time += 10_000_000_000L;
+        server.useWand(alice, 1, wand(Wand.Mode.LOCK));
+        assertFalse(painting.state.data().locked());
+        server.useWand(bob, 1, wand(Wand.Mode.LOCK));
+        assertTrue(painting.state.data().locked());
+        server.useWand(bob, 1, wand(Wand.Mode.LOCK));
+        assertEquals(List.of("locked", "unlocked"), alice.messages);
+        assertEquals(List.of("locked", "unlocked"), bob.messages);
+        assertTrue(canEdit(alice, painting));
+    }
+
+    /**
+     * The modes of the wand that are newer than the others
+     */
+    @Test
+    void wandsCopyLooksAndOpenTheMenu() {
+        Player alice = new Player("Alice");
+        Player bob = new Player("Bob");
+        Painting source = new Painting();
+        Painting target = new Painting();
+        alice.own(1, source);
+        bob.own(2, target);
+        bob.paintings.put(1, source);
+        Artwork artwork = new Artwork(Hash.of(new byte[1]), "", 300, 200, false);
+        Artwork other = new Artwork(Hash.of(new byte[2]), "", 200, 300, false);
+        PaintingStyle style = PaintingStyle.DEFAULT.withSize(3, 2).withColoring(Coloring.DEFAULT.withBrightness(40)).withBackground("minecraft:stone");
+        source.state = source.state.withData(source.state.data().withArtwork(artwork).withStyle(style).withLocked(true));
+        target.state = target.state.withArtwork(other);
+
+        // 1. Only the look is copied, also from a locked painting of someone else
+        Wand wand = server.useWand(bob, 1, wand(Wand.Mode.COPY_STYLE));
+        assertTrue(wand.hasCopied());
+        server.useWand(bob, 2, wand);
+        assertEquals(other, target.state.artwork());
+        assertEquals(style.withSize(2, 3), target.state.style());
+        // The same wand can copy everything in the other mode
+        server.useWand(bob, 2, wand.withMode(Wand.Mode.COPY));
+        assertEquals(artwork, target.state.artwork());
+        assertEquals(style, target.state.style());
+
+        // 2. Open the menu, but only for paintings that can be changed
+        server.useWand(bob, 2, wand(Wand.Mode.EDIT));
+        assertEquals(List.of(new Packets.OpenMenu(2)), bob.received);
+        bob.received.clear();
+        server.useWand(bob, 1, wand(Wand.Mode.EDIT));
+        bob.say(new Packets.MenuRequest(1));
+        assertEquals(List.of("not_owner", "not_owner"), bob.errors);
+        assertEquals(List.of(), bob.received);
+        bob.say(new Packets.MenuRequest(2));
+        assertEquals(List.of(new Packets.OpenMenu(2)), bob.received);
+
+        // 3. Moving and scaling happen on the client, a click alone changes nothing
+        PaintingState before = target.state;
+        for (Wand.Mode mode : List.of(Wand.Mode.MOVE, Wand.Mode.SCALE)) {
+            assertEquals(wand(mode), server.useWand(bob, 2, wand(mode)));
+        }
+        assertEquals(before, target.state);
+
+        // 4. The mode is changed by the client, every mode can be reached
+        bob.received.clear();
+        for (Wand.Mode mode : Wand.Mode.values()) {
+            bob.say(new Packets.WandMode(mode.ordinal(), mode));
+            assertEquals(mode, bob.wandMode);
+            assertEquals(List.of(new Packets.WandModeSet(mode.ordinal())), bob.received);
+            bob.received.clear();
+        }
+
+        // 5. Without an answer the client knows that it has to try it again
+        for (int i = 0; i < 100; i++) {
+            bob.say(new Packets.WandMode(i, Wand.Mode.COPY));
+        }
+        int answers = bob.received.size();
+        assertTrue(answers > 0 && answers < 100);
+        bob.say(new Packets.WandMode(100, Wand.Mode.LOCK));
+        assertEquals(Wand.Mode.COPY, bob.wandMode);
+        assertEquals(answers, bob.received.size());
+    }
+
+    /**
+     * Change paintings in all possible ways with the command
+     */
+    @Test
+    void commandsEditPaintings() {
+        Player alice = new Player("Alice");
+        Typist console = new Typist("Server", 2, null);
+        Painting painting = new Painting();
+        alice.own(1, painting);
+        GalleryEntry entry = addPicture("a", alice, 1, false);
+        addPicture("secret", alice, 2, true);
+        String hash = entry.artwork().hash().substring(0, 12);
+
+        // 1. Every option, a lock does not stop it
+        painting.state = painting.state.withData(painting.state.data().withUpgrade(PaintingData.Upgrade.GLOWING).withLocked(true));
+        assertEquals(List.of("command.edited[1, 1]"), edit(console, "image " + hash, painting));
+        assertEquals(entry.artwork(), painting.state.artwork());
+        assertEquals(List.of(3, 2), List.of(painting.state.style().width(), painting.state.style().height()));
+        assertEquals("a", painting.state.data().imageName());
+        for (String text : List.of("size 6", "alignment crop", "size 5 4", "rotation 90", "mirror vertical", "offset 8 -8", "frame gold_block",
+                "background minecraft:stone", "glow image", "two_sided true", "filter sharp", "crop 25 75 200", "brightness 40", "tint #123456", "opacity 50")) {
+            time += 10_000_000_000L;
+            assertEquals(List.of("command.edited[1, 1]"), edit(console, text, painting), text);
+            assertEquals(List.of("! error.unchanged[]"), edit(console, text, painting), text);
+        }
+        PaintingStyle style = painting.state.style();
+        assertEquals(List.of(5, 4, 8, -8, 1), List.of(style.width(), style.height(), style.offsetX(), style.offsetY(), style.rotation()));
+        assertEquals("minecraft:gold_block", style.frame());
+        assertEquals("minecraft:stone", style.background());
+        assertEquals(new CropWindow(2500, 7500, 200), style.window());
+        assertEquals(new Coloring(40, 0x123456, 50), style.coloring());
+        assertEquals(PaintingStyle.Glow.IMAGE, style.glow());
+        assertEquals(PaintingStyle.Alignment.CROP, style.alignment());
+        for (String text : List.of("flat true", "flat false", "frame none", "background white", "tint red", "tint none", "glow off", "locked false")) {
+            assertEquals(List.of("command.edited[1, 1]"), edit(console, text, painting), text);
+        }
+        assertFalse(painting.state.data().locked() || painting.state.style().hasFrame());
+        assertEquals(alice.id, painting.state.data().owner());
+
+        // 2. Invalid values
+        PaintingState before = painting.state;
+        for (String text : List.of("size 0", "size 1 2 3", "size 99999999999", "alignment left", "rotation 45", "mirror up", "offset 1", "offset 1 99999",
+                "frame bedrock", "frame white", "background gold", "glow light", "glow", "flat yes", "two_sided", "filter x", "crop 50", "crop 101 5", "crop 50 50 99",
+                "brightness 101", "brightness -1", "tint purpel", "opacity 9", "locked 1", "page 0", "page 17")) {
+            assertEquals(List.of("! command.edit_usage." + text.split(" ")[0] + "[]"), edit(console, text, painting), text);
+        }
+        assertEquals(List.of("! command.edit_unknown[color]"), edit(console, "color red", painting));
+        assertEquals(List.of("! command.hash_short[6]"), edit(console, "image abc", painting));
+        assertEquals(List.of("! command.edit_none[]"), edit(console, "size 3"));
+        assertEquals(before, painting.state);
+
+        // 3. The same rules as in the menu
+        Painting normal = new Painting();
+        normal.state = normal.state.withArtwork(entry.artwork());
+        assertEquals(List.of("! error.glowing_needed[]"), edit(console, "glow image", normal));
+        assertEquals(List.of("! error.no_page[]"), edit(console, "page 2", normal));
+        normal.addOther(0, 0, 15, 15);
+        assertEquals(List.of("command.edited[1, 2]", "! error.no_space[]"), edit(console, "size 9", normal, painting));
+        assertEquals(1, normal.state.style().width());
+
+        // 4. Only with the permission
+        Typist player = new Typist("Alice", 0, alice);
+        assertEquals(List.of(), edit(player, "size 3", painting));
+        assertEquals(0, server.commands().editPaintings(player, List.of(painting), "size 3"));
+        assertFalse(ServerCommands.canEdit(player));
+
+        // 5. Suggestions, hidden pictures are only suggested to moderators
+        assertEquals(18, server.commands().suggestEdit(console, "").size());
+        assertEquals(List.of("image"), server.commands().suggestEdit(console, "i"));
+        assertEquals(2, server.commands().suggestEdit(console, "image ").size());
+        assertEquals(List.of("minecraft:gold_block"), server.commands().suggestEdit(console, "frame minecraft:g"));
+        assertEquals(List.of("red"), server.commands().suggestEdit(console, "tint r"));
+        assertEquals(List.of(), server.commands().suggestEdit(console, "size "));
+        assertEquals(List.of(), server.commands().suggestEdit(console, "nothing "));
+    }
+
+    /**
+     * Use the command that changes paintings
+     * @return the answers
+     */
+    private List<String> edit(Typist user, String text, Painting... targets) {
+        user.answers.clear();
+        int changed = server.commands().editPaintings(user, List.of(targets), text);
+        // Command blocks only see the number
+        String expected = "command.edited[" + changed + ", " + targets.length + "]";
+        assertEquals(changed > 0, user.answers.contains(expected));
+        return List.copyOf(user.answers);
+    }
+
+    /**
+     * Show a certain image of a slideshow with the command
+     */
+    @Test
+    void commandsTurnPages() {
+        Player alice = new Player("Alice");
+        Typist console = new Typist("Server", 2, null);
+        List<Slide> slides = List.of(Slide.of(addPicture("a", alice, 1, false)), Slide.of(addPicture("b", alice, 2, false)), Slide.of(addPicture("c", alice, 3, false)));
+        Painting painting = new Painting();
+        painting.state = painting.state.withData(painting.state.data().withUpgrade(PaintingData.Upgrade.SLIDESHOW).withSlides(slides, Slideshow.of(Slideshow.Mode.STILL, 20)));
+        for (int page : new int[]{3, 1, 2}) {
+            assertEquals(List.of("command.edited[1, 1]"), edit(console, "page " + page, painting));
+            assertEquals(page - 1, painting.state.data().slideAt(painting.slides.position(), 0, 1));
+            assertEquals(List.of("! error.unchanged[]"), edit(console, "page " + page, painting));
+        }
+        assertEquals(List.of("! error.no_page[]"), edit(console, "page 4", painting));
+
+        // A redstone signal would change it right away
+        painting.state = painting.state.withData(painting.state.data().withSlides(slides, Slideshow.of(Slideshow.Mode.SIGNAL, 20)));
+        assertEquals(List.of("! error.page_signal[]"), edit(console, "page 3", painting));
+    }
+
+    /**
+     * Find out who needs the space, and where an image hangs
+     */
+    @Test
+    void commandsShowUsage() throws Exception {
+        Player alice = new Player("Alice");
+        Player bob = new Player("Bob");
+        Typist console = new Typist("Server", 4, null);
+        GalleryEntry small = bob.upload(Image.of(30, 30, 96), false).entry().orElseThrow();
+        GalleryEntry large = alice.upload(Image.of(700, 700, 97), false).entry().orElseThrow();
+
+        // 1. Everyone together, and the players with the most space first
+        assertEquals(List.of("command.stats_total[2, 1.4, 10240]", "command.stats_rank[1, Alice, 1, 1.4]", "command.stats_rank[2, Bob, 1, 0.0]"), use(console, "stats"));
+        alice.limits.put(QuotaLimit.MEGABYTES, 5);
+        assertEquals(List.of("command.stats_player[Alice, 1, 1000, 1.4, 5]"), use(console, "stats alice"));
+        players.remove(bob);
+        assertEquals(List.of("command.stats_player[Bob, 1, 1000, 0.0, 1024]", "command.stats_offline[]"), use(console, "stats Bob"));
+        assertEquals(List.of("! command.player_unknown[Nobody]"), use(console, "stats Nobody"));
+        assertEquals(List.of("! command.unknown[stats]"), use(new Typist("Alice", 0, alice), "stats"));
+
+        // 2. Presets are not a player
+        addPreset("preset.png", Image.of(50, 50, 98).file);
+        loadPresets(3);
+        assertEquals("command.stats_presets[1, 0.0]", use(console, "stats").get(1));
+        assertEquals(4, use(console, "stats").size());
+
+        // 3. Each image of a slideshow counts, also if it is not in the gallery anymore
+        PaintingData data = PaintingData.DEFAULT.withUpgrade(PaintingData.Upgrade.SLIDESHOW)
+                .withSlides(List.of(Slide.of(large), Slide.of(small)), Slideshow.of(Slideshow.Mode.STILL, 20));
+        hanging.add(new FoundPainting("minecraft:overworld", new GridPos(1, 2, 3), data.withOwner(alice.id, "Alice")));
+        hanging.add(new FoundPainting("minecraft:the_nether", new GridPos(-1, 64, 0), data.withArtwork(Artwork.BLANK)));
+        hanging.add(new FoundPainting("minecraft:the_nether", new GridPos(-5, 64, 0), PaintingData.DEFAULT.withPicture(small)));
+        server.gallery().remove(small.id());
+        String hash = small.artwork().hash().substring(0, 12);
+        assertEquals(List.of("command.located[" + hash + ", 2]", "command.located_painting[minecraft:overworld, 1, 2, 3, Alice]",
+                "command.located_unowned[minecraft:the_nether, -5, 64, 0]", "command.located_hint[]"), use(console, "locate " + hash));
+        assertEquals(List.of("! command.hash_unknown[zzzzzzz]"), use(console, "locate zzzzzzz"));
+
+        // 4. Too many of them would fill the whole chat
+        for (int i = 0; i < 100; i++) {
+            hanging.add(hanging.get(0));
+        }
+        List<String> answers = use(console, "locate " + large.artwork().hash());
+        assertEquals("command.located[" + large.artwork().hash().substring(0, 12) + ", 101]", answers.get(0));
+        assertTrue(answers.size() < 60 && answers.get(answers.size() - 2).startsWith("command.located_more["));
+    }
+
     @Test
     void requestsAreLimited() {
         Player player = new Player("Mallory");
@@ -2020,7 +2661,12 @@ class ServerTest {
     void invalidPacketsAreIgnored() {
         Player player = new Player("Evil\n[Server] Alice was made an operator");
         for (int i = 0; i < 100; i++) {
-            server.receive(player, new byte[]{(byte) i, 1, 2});
+            // No number is this long, and there is too much data for the packets without one
+            byte[] data = new byte[32];
+            Arrays.fill(data, (byte) 0xFF);
+            data[0] = (byte) i;
+            assertThrows(IOException.class, () -> Protocol.decode(data, true));
+            server.receive(player, data);
         }
         assertTrue(player.received.isEmpty());
     }

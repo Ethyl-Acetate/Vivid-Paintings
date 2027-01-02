@@ -10,7 +10,7 @@ import java.util.List;
 
 public final class Protocol {
     // Has to be increased together with every change of a packet, or of the answer that the other side waits for
-    public static final int VERSION = 9;
+    public static final int VERSION = 10;
 
     // The name of our network channel. Different versions have different channels, so they never try to understand each other
     public static final String CHANNEL = "v" + VERSION;
@@ -33,7 +33,11 @@ public final class Protocol {
             new Kind<>(Packets.Unban.class, Packets.Unban.SCHEMA),
             new Kind<>(Packets.ConfigRequest.class, Packets.ConfigRequest.SCHEMA),
             new Kind<>(Packets.ConfigChange.class, Packets.ConfigChange.SCHEMA),
-            new Kind<>(Packets.EditSlides.class, Packets.EditSlides.SCHEMA)
+            new Kind<>(Packets.EditSlides.class, Packets.EditSlides.SCHEMA),
+            new Kind<>(Packets.EditTags.class, Packets.EditTags.SCHEMA),
+            new Kind<>(Packets.LockPainting.class, Packets.LockPainting.SCHEMA),
+            new Kind<>(Packets.MenuRequest.class, Packets.MenuRequest.SCHEMA),
+            new Kind<>(Packets.WandMode.class, Packets.WandMode.SCHEMA)
     );
     private static final List<Kind<?>> TO_CLIENT = List.of(
             new Kind<>(Packets.UploadProgress.class, Packets.UploadProgress.SCHEMA),
@@ -47,7 +51,10 @@ public final class Protocol {
             new Kind<>(Packets.ReportResult.class, Packets.ReportResult.SCHEMA),
             new Kind<>(Packets.ReviewPage.class, Packets.ReviewPage.SCHEMA),
             new Kind<>(Packets.OpenReview.class, Packets.OpenReview.SCHEMA),
-            new Kind<>(Packets.ServerConfig.class, Packets.ServerConfig.SCHEMA)
+            new Kind<>(Packets.ServerConfig.class, Packets.ServerConfig.SCHEMA),
+            new Kind<>(Packets.TagsEdited.class, Packets.TagsEdited.SCHEMA),
+            new Kind<>(Packets.Rules.class, Packets.Rules.SCHEMA),
+            new Kind<>(Packets.WandModeSet.class, Packets.WandModeSet.SCHEMA)
     );
 
     /**

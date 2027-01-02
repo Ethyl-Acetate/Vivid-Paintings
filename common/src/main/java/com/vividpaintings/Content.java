@@ -40,7 +40,7 @@ public final class Content {
     public static final ResourceLocation UPGRADE_RECIPE_ID = id("upgrade");
 
     // The largest size of the data of an item in a packet, in bytes
-    private static final int MAX_DATA = 8192;
+    private static final int MAX_DATA = 32768;
 
     // The painting on the wall, it never moves on its own, so it needs no regular position updates
     public static final EntityType<PaintingEntity> PAINTING_ENTITY = EntityType.Builder

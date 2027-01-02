@@ -15,6 +15,7 @@ import com.vividpaintings.painting.PaintingShape;
 import com.vividpaintings.painting.PaintingState;
 import com.vividpaintings.painting.PaintingStyle;
 import com.vividpaintings.painting.Slide;
+import com.vividpaintings.painting.SpaceFinder;
 import com.vividpaintings.painting.Wand;
 
 import java.io.IOException;
@@ -23,10 +24,13 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.function.IntConsumer;
 
 /**
@@ -45,7 +49,12 @@ public final class PaintingServer {
     private final UploadManager uploads;
     private final DownloadManager downloads;
     private final Moderation moderation;
+    private final Presets presets;
     private final ServerCommands commands = new ServerCommands(this);
+
+    // Decodes images, which takes too long for the main thread. They need a lot of memory, so there is only one at a time
+    private final ExecutorService worker = Executors.newSingleThreadExecutor(Thread.ofPlatform().daemon().name("Vivid Paintings images").factory());
+
     private final Map<UUID, Session> sessions = new HashMap<>();
 
     /**
@@ -72,12 +81,14 @@ public final class PaintingServer {
         this.lists = new PlayerLists(platform.directory().resolve("players"), store.disk());
         this.uploads = new UploadManager(this, platform, store, gallery);
         this.downloads = new DownloadManager(this, store, gallery);
-        this.moderation = new Moderation(this, platform, store, gallery);
+        this.moderation = new Moderation(this, platform, store, gallery, worker);
+        this.presets = new Presets(this, platform, store, gallery, worker);
         // Nothing can be cleaned up without a list of what is needed
         if (exists && !gallery.isLocked()) {
             store.deleteUnused(gallery.files(), count -> {
             });
         }
+        presets.load();
     }
 
     /**
@@ -118,6 +129,17 @@ public final class PaintingServer {
         return moderation;
     }
 
+    ServerPlatform platform() {
+        return platform;
+    }
+
+    /**
+     * Check whether there is space for more files, see `UploadManager.hasSpace`
+     */
+    boolean hasSpace(long size) {
+        return uploads.hasSpace(size);
+    }
+
     ServerCommands commands() {
         return commands;
     }
@@ -129,6 +151,7 @@ public final class PaintingServer {
     void cleanUp(IntConsumer done) {
         Set<String> needed = gallery.files();
         needed.addAll(uploads.files());
+        needed.addAll(presets.files());
         store.deleteUnused(needed, count -> platform.execute(() -> done.accept(count)));
     }
 
@@ -139,6 +162,9 @@ public final class PaintingServer {
         for (UUID user : List.copyOf(sessions.keySet())) {
             playerLeft(user);
         }
+        presets.close();
+        moderation.close();
+        worker.shutdown();
         gallery.saveAgain();
         store.close();
     }
@@ -156,6 +182,20 @@ public final class PaintingServer {
                 session.request = null;
             }
         }
+    }
+
+    /**
+     * Has to be called when a player joins
+     */
+    public void playerJoined(User user) {
+        sendRules(user);
+    }
+
+    /**
+     * Helper to tell a player the settings that their computer needs
+     */
+    private static void sendRules(User user) {
+        user.send(Protocol.encode(new Packets.Rules(Config.server().maxAvoidBlocks)));
     }
 
     /**
@@ -214,6 +254,25 @@ public final class PaintingServer {
         } else if (packet instanceof Packets.EditSlides p) {
             if (limiter.allows(RateLimiter.Kind.EDIT_PAINTING)) {
                 editSlides(user, p);
+            }
+        } else if (packet instanceof Packets.LockPainting p) {
+            if (limiter.allows(RateLimiter.Kind.EDIT_PAINTING)) {
+                lockPainting(user, p.entity());
+            }
+        } else if (packet instanceof Packets.MenuRequest p) {
+            if (limiter.allows(RateLimiter.Kind.EDIT_PAINTING)) {
+                openMenu(user, p.entity());
+            }
+        } else if (packet instanceof Packets.WandMode p) {
+            if (limiter.allows(RateLimiter.Kind.WAND)) {
+                user.setWandMode(p.mode());
+                user.send(Protocol.encode(new Packets.WandModeSet(p.id())));
+            }
+        } else if (packet instanceof Packets.EditTags p) {
+            if (limiter.allows(RateLimiter.Kind.EDIT_GALLERY)) {
+                editTags(user, p);
+            } else {
+                user.showError("too_fast");
             }
         } else if (packet instanceof Packets.GalleryEdit p) {
             if (limiter.allows(RateLimiter.Kind.EDIT_GALLERY)) {
@@ -284,6 +343,16 @@ public final class PaintingServer {
      * Helper to check whether a player can change a painting, and to tell them if not
      */
     private static boolean checkEdit(User user, PaintingData painting) {
+        if (!checkPermission(user, painting)) return false;
+        if (!painting.locked()) return true;
+        user.showError("locked");
+        return false;
+    }
+
+    /**
+     * Helper to check whether a player can change a painting as soon as it is not locked, and to tell them if not
+     */
+    private static boolean checkPermission(User user, PaintingData painting) {
         // 1. Their own paintings
         if (painting.owner().equals(user.id())) {
             if (user.hasPermission(Permission.EDIT_OWN)) return true;
@@ -306,6 +375,13 @@ public final class PaintingServer {
      */
     static boolean canUse(User user, GalleryEntry entry) {
         return entry.isPublic() || entry.owner().equals(user.id()) || Moderation.isModerator(user);
+    }
+
+    /**
+     * Get an entry without anything that only moderators should know
+     */
+    static GalleryEntry visibleTo(User user, GalleryEntry entry) {
+        return entry.similar().isEmpty() || Moderation.isModerator(user) ? entry : entry.withSimilar("");
     }
 
     /**
@@ -334,7 +410,7 @@ public final class PaintingServer {
      * @return true if it was deleted, false if it is still needed
      */
     boolean deleteIfUnused(String file) {
-        if (gallery.isLocked() || !gallery.usersOf(file).isEmpty() || uploads.isUsing(file)) return false;
+        if (gallery.isLocked() || !gallery.usersOf(file).isEmpty() || uploads.isUsing(file) || presets.files().contains(file)) return false;
 
         store.delete(file);
         return true;
@@ -351,10 +427,12 @@ public final class PaintingServer {
         int size = Packets.GalleryPage.SIZE;
         int pages = Math.max(1, (found.size() + size - 1) / size);
         int page = Math.clamp(request.page(), 0, pages - 1);
-        List<GalleryEntry> entries = found.subList(page * size, Math.min(found.size(), (page + 1) * size));
+        List<GalleryEntry> entries = found.subList(page * size, Math.min(found.size(), (page + 1) * size)).stream()
+                .map(entry -> visibleTo(user, entry)).toList();
         user.send(Protocol.encode(new Packets.GalleryPage(entries, entries.stream().map(GalleryEntry::id).filter(favorites::contains).toList(),
                 gallery.tags(user.id(), moderator, Packets.GalleryPage.MAX_TAGS), page, pages, canUpload(user), moderator,
-                user.hasPermission(Permission.DELETE_OTHERS), moderator ? moderation.openCases() : 0, Config.server().limits())));
+                user.hasPermission(Permission.DELETE_OTHERS), moderator ? moderation.openCases() : 0, Config.server().limits(),
+                QuotaLimit.quotaOf(gallery, user))));
     }
 
     /**
@@ -411,6 +489,7 @@ public final class PaintingServer {
         // 2. Change them, and tell everyone who could have the menu open
         Config.change(values);
         platform.settingsChanged();
+        platform.users().forEach(PaintingServer::sendRules);
         for (Session session : sessions.values()) {
             if (session.watchesConfig) {
                 sendConfig(session.user);
@@ -438,6 +517,35 @@ public final class PaintingServer {
         if (changed.equals(entry)) return;
         gallery.put(changed);
         Operator.of(user).log("changed the information of '" + entry.name() + "', now it is", changed);
+    }
+
+    /**
+     * A helper function to change the tags of several gallery entries at once
+     */
+    private void editTags(User user, Packets.EditTags edit) {
+        if (gallery.isLocked()) {
+            user.showError("gallery_damaged");
+            return;
+        }
+
+        int changed = 0;
+        List<String> full = new ArrayList<>();
+        boolean moderator = Moderation.isModerator(user);
+        for (UUID id : new LinkedHashSet<>(edit.entries())) {
+            GalleryEntry entry = gallery.get(id);
+            // The menu only offers pictures that the player can change, but one of them could be gone by now
+            if (entry == null || !entry.owner().equals(user.id()) && !moderator) continue;
+
+            GalleryEntry tagged = entry.withTags(edit.added(), edit.removed());
+            if (tagged == null) {
+                full.add(entry.name());
+            } else if (!tagged.equals(entry)) {
+                gallery.put(tagged);
+                Operator.of(user).log("changed the tags of", tagged);
+                changed++;
+            }
+        }
+        user.send(Protocol.encode(new Packets.TagsEdited(changed, full)));
     }
 
     /**
@@ -558,7 +666,7 @@ public final class PaintingServer {
 
         // 3. Another first image can change the shape of the painting
         PaintingStyle style = data.style();
-        PaintingState wanted = state.withData(data.withSlides(slides, edit.mode(), edit.interval()));
+        PaintingState wanted = state.withData(data.withSlides(slides, edit.settings()));
         String error = place(painting, wanted, style.offsetX(), style.offsetY(), Config.server().maxAvoidBlocks * PaintingStyle.STEPS, true);
         if (error == null) {
             added.forEach(entry -> lists.use(user.id(), entry.id()));
@@ -571,7 +679,7 @@ public final class PaintingServer {
      * @param placed Whether it already hangs there, and is not only about to be hung up
      * @return       the name of the error, null if it worked
      */
-    private static String place(WorldPainting painting, PaintingState wanted, int offsetX, int offsetY, int maxSteps, boolean placed) {
+    static String place(WorldPainting painting, PaintingState wanted, int offsetX, int offsetY, int maxSteps, boolean placed) {
         SpaceFinder.Result result = SpaceFinder.find(painting, wanted, offsetX, offsetY, maxSteps, placed);
         SpaceFinder.Place place = result.place();
         if (place == null) return result.error();
@@ -598,6 +706,28 @@ public final class PaintingServer {
     }
 
     /**
+     * A helper function to lock a painting, so nobody can change it by accident
+     */
+    private static void lockPainting(User user, int entity) {
+        WorldPainting painting = user.findPainting(entity);
+        if (painting == null || !painting.isEditable() || !checkEdit(user, painting.state().data())) return;
+        if (!painting.isAllowedByOtherMods()) {
+            user.showError("protected");
+            return;
+        }
+        setLocked(user, painting, true);
+    }
+
+    /**
+     * Helper to lock or unlock a painting after everything was checked
+     */
+    private static void setLocked(User user, WorldPainting painting, boolean locked) {
+        PaintingState state = painting.state();
+        painting.place(painting.block(), state.withData(state.data().withLocked(locked)));
+        user.showMessage(locked ? "locked" : "unlocked");
+    }
+
+    /**
      * Find a place for a painting that a player is about to hang up
      * <br>It can already have an image and a size, so it has to avoid other paintings like after changing the size
      * @param painting The painting in front of the block that was clicked, it is not a part of the world yet
@@ -612,7 +742,7 @@ public final class PaintingServer {
     }
 
     /**
-     * Use a wand on a painting, dragging it to another place is up to the client
+     * Use a wand on a painting, dragging it or its edges to another place is up to the client
      * @return the wand afterwards, it only changes if it has to remember the painting
      */
     public Wand useWand(User user, int entity, Wand wand) {
@@ -625,14 +755,26 @@ public final class PaintingServer {
         PaintingStyle style = data.style();
         Wand.Mode mode = wand.mode();
         boolean blank = data.artwork().isBlank();
-        if (mode == Wand.Mode.COPY && !wand.hasCopied()) {
+        if (mode.copies() && !wand.hasCopied()) {
             if (!blank) return wand.withCopied(data.asItem(true));
             user.showError("blank");
             return wand;
         }
 
-        // 2. Everything else changes it
-        if (!checkEdit(user, data) || mode == Wand.Mode.MOVE) return wand;
+        // 2. This is the only mode for paintings that are locked
+        if (mode == Wand.Mode.LOCK) {
+            if (checkPermission(user, data) && checkSpeed(user)) {
+                setLocked(user, painting, !data.locked());
+            }
+            return wand;
+        }
+
+        // 3. Everything else changes it
+        if (!checkEdit(user, data) || mode.drags()) return wand;
+        if (mode == Wand.Mode.EDIT) {
+            user.send(Protocol.encode(new Packets.OpenMenu(entity)));
+            return wand;
+        }
         if (blank && (mode == Wand.Mode.ROTATE || mode == Wand.Mode.MIRROR)) {
             user.showError("blank");
             return wand;
@@ -645,19 +787,17 @@ public final class PaintingServer {
             user.showError("slideshow_needed");
             return wand;
         }
-        if (!session(user).limiter.allows(RateLimiter.Kind.EDIT_PAINTING)) {
-            user.showError("too_fast");
-            return wand;
-        }
+        if (!checkSpeed(user)) return wand;
 
-        // 3. Change it, this can also change its size
+        // 4. Change it, this can also change its size
         PaintingData changed = switch (mode) {
             case COPY -> data.withContentOf(wand.copied());
+            case COPY_STYLE -> data.withStyleOf(wand.copied());
             case ROTATE -> data.withStyle(style.turned());
             case MIRROR -> data.withStyle(style.mirrored());
             case FRAME -> data.withStyle(style.withFrame(wand.frame()));
             case BACKGROUND -> data.withStyle(style.withBackground(wand.background()));
-            case MOVE -> data;
+            case EDIT, LOCK, MOVE, SCALE -> data;
         };
         String error = place(painting, state.withData(changed), style.offsetX(), style.offsetY(),
                 Config.server().maxAvoidBlocks * PaintingStyle.STEPS, true);
@@ -665,6 +805,15 @@ public final class PaintingServer {
             user.showError(error);
         }
         return wand;
+    }
+
+    /**
+     * Helper to check whether a player changes paintings too fast, and to tell them
+     */
+    private boolean checkSpeed(User user) {
+        if (session(user).limiter.allows(RateLimiter.Kind.EDIT_PAINTING)) return true;
+        user.showError("too_fast");
+        return false;
     }
 
     /**

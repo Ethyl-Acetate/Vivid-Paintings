@@ -1,11 +1,6 @@
 // `SpaceFinder.java`: Looks for the closest place where a painting covers no others, and for the block it hangs on there
-package com.vividpaintings.server;
+package com.vividpaintings.painting;
 
-import com.vividpaintings.painting.GridPos;
-import com.vividpaintings.painting.PaintingShape;
-import com.vividpaintings.painting.PaintingState;
-import com.vividpaintings.painting.PaintingStyle;
-import com.vividpaintings.painting.Side;
 import org.joml.Vector3d;
 
 import java.util.ArrayList;
@@ -18,7 +13,7 @@ import java.util.TreeSet;
  * All positions are as seen by someone looking at the painting: `x` goes to the right and `y` to the top,
  * both start at the center of the block that the painting hangs on right now
  */
-final class SpaceFinder {
+public final class SpaceFinder {
     // Paintings that overlap by less than this only touch each other, in blocks
     private static final double TOLERANCE = 1.0E-4;
 
@@ -27,7 +22,7 @@ final class SpaceFinder {
      * @param block The block in front of the one the painting hangs on
      * @param state The painting with the right offset from this block
      */
-    record Place(GridPos block, PaintingState state) {
+    public record Place(GridPos block, PaintingState state) {
     }
 
     /**
@@ -35,7 +30,7 @@ final class SpaceFinder {
      * @param place Where the painting can hang, null if there is no such place
      * @param error What is wrong with the place the player wanted, only used if there is no other one
      */
-    record Result(Place place, String error) {
+    public record Result(Place place, String error) {
     }
 
     /**
@@ -55,7 +50,7 @@ final class SpaceFinder {
         }
     }
 
-    private final WorldPainting painting;
+    private final Surroundings painting;
     private final PaintingState wanted; // Its offset is always 0
     private final int offsetX;
     private final int offsetY;
@@ -83,7 +78,7 @@ final class SpaceFinder {
      * Constructor
      * <br>Looks at the blocks behind the painting, see `find` for the parameters
      */
-    private SpaceFinder(WorldPainting painting, PaintingState state, int offsetX, int offsetY, int maxSteps, boolean placed) {
+    private SpaceFinder(Surroundings painting, PaintingState state, int offsetX, int offsetY, int maxSteps, boolean placed) {
         this.painting = painting;
         this.wanted = state.withStyle(state.style().withOffset(0, 0));
         this.offsetX = offsetX;
@@ -119,16 +114,21 @@ final class SpaceFinder {
 
     /**
      * Find the closest place with enough space and a block to hang on
+     * <br>The client uses this as well to show a painting before it is placed, so both always find the same place
      * @param painting The painting that is going to be changed
      * @param state    How it should look, its offset is ignored
      * @param offsetX  Where the search starts, in steps from the block it hangs on right now. It can be any distance
      * @param maxSteps How far it can be moved in each direction, 0 to only check this place
      * @param placed   Whether the painting already hangs there, and is not only about to be hung up
      */
-    static Result find(WorldPainting painting, PaintingState state, int offsetX, int offsetY, int maxSteps, boolean placed) {
+    public static Result find(Surroundings painting, PaintingState state, int offsetX, int offsetY, int maxSteps, boolean placed) {
         return new SpaceFinder(painting, state, offsetX, offsetY, maxSteps, placed).search();
     }
 
+    /**
+     * A helper function to look for the closest place where the painting fits
+     * @return the place, or the reason why there is none
+     */
     private Result search() {
         // 1. Without any change of its shape the painting just stays where it is
         if (placed && shape.isSame(PaintingShape.of(painting.state(), painting.block()))) {
@@ -176,6 +176,9 @@ final class SpaceFinder {
         return new Result(null, isHit(obstacles, 0, 0) ? "no_space" : "no_wall");
     }
 
+    /**
+     * Helper to check whether something is in the way after moving the painting
+     */
     private static boolean isHit(List<Obstacle> obstacles, int stepsX, int stepsY) {
         for (Obstacle obstacle : obstacles) {
             if (obstacle.isHit(stepsX, stepsY)) return true;
@@ -243,6 +246,9 @@ final class SpaceFinder {
         add(positions, Math.floor((distance + size + PaintingShape.TOLERANCE) * PaintingStyle.STEPS));
     }
 
+    /**
+     * Helper to remember a position, but only if it is close enough
+     */
     private void add(Set<Integer> positions, double position) {
         if (Math.abs(position) <= maxSteps) {
             positions.add((int) position);

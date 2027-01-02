@@ -13,6 +13,7 @@ import org.lwjgl.PointerBuffer;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.util.tinyfd.TinyFileDialogs;
 
+import java.io.File;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -30,6 +31,7 @@ public class MenuScreen extends Screen implements MenuHost {
     private final Menu menu;
     private final List<EditBox> textBoxes = new ArrayList<>();
     private boolean rebuildLater;
+    private boolean dragsMenu; // Whether the left mouse button is pressed on something that is not a widget
 
     public MenuScreen(Menu menu) {
         super(GameCanvas.translate(menu.title()));
@@ -85,12 +87,28 @@ public class MenuScreen extends Screen implements MenuHost {
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
         if (super.mouseClicked(mouseX, mouseY, button)) return true;
         // Only the left and the right mouse button
-        return button <= 1 && menu.click(mouseX, mouseY, button == 0);
+        boolean used = button <= 1 && menu.click(mouseX, mouseY, button == 0);
+        dragsMenu = used && button == 0;
+        return used;
+    }
+
+    /**
+     * Only the menu gets the mouse if the player pressed the button there, not on a widget
+     */
+    @Override
+    public boolean mouseDragged(double mouseX, double mouseY, int button, double distanceX, double distanceY) {
+        if (!dragsMenu || button != 0) return super.mouseDragged(mouseX, mouseY, button, distanceX, distanceY);
+
+        menu.drag(mouseX, mouseY);
+        return true;
     }
 
     @Override
     public boolean mouseReleased(double mouseX, double mouseY, int button) {
         boolean result = super.mouseReleased(mouseX, mouseY, button);
+        if (button == 0) {
+            dragsMenu = false;
+        }
         if (rebuildLater && !isDragging()) {
             rebuild();
         }
@@ -235,8 +253,10 @@ public class MenuScreen extends Screen implements MenuHost {
      * Show the dialog of the operating system, in the background as it blocks until it is closed
      */
     @Override
-    public void chooseFiles(Text title, String[] patterns, Consumer<List<String>> onChosen) {
+    public void chooseFiles(Text title, String[] patterns, Path folder, Consumer<List<String>> onChosen) {
         String translated = GameCanvas.translate(title).getString();
+        // Without the separator at the end the library would take it for the name of a file
+        String start = folder == null ? null : folder.toAbsolutePath().normalize() + File.separator;
         // The dialog blocks until it is closed, so it needs its own thread to not freeze the game
         Thread.ofPlatform().daemon().name("Vivid Paintings file dialog").start(() -> {
             String files;
@@ -245,7 +265,7 @@ public class MenuScreen extends Screen implements MenuHost {
                 for (String pattern : patterns) {
                     pointers.put(stack.UTF8(pattern));
                 }
-                files = TinyFileDialogs.tinyfd_openFileDialog(translated, null, pointers.flip(), null, true);
+                files = TinyFileDialogs.tinyfd_openFileDialog(translated, start, pointers.flip(), null, true);
             }
             if (files != null) {
                 // This is how the library separates several files

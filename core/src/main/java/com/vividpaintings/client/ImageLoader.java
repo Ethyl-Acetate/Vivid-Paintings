@@ -8,7 +8,6 @@ import com.vividpaintings.image.ImageCodec;
 import com.vividpaintings.image.ImageFile;
 import com.vividpaintings.image.ImageLimits;
 import com.vividpaintings.image.PixelBuffer;
-import com.vividpaintings.image.Pyramid;
 import com.vividpaintings.painting.Artwork;
 
 import java.io.IOException;
@@ -93,10 +92,7 @@ public final class ImageLoader {
         int width = pixels.width();
         int height = pixels.height();
         boolean alpha = file.info().alpha() && pixels.hasAlpha();
-        PixelBuffer small = pixels;
-        for (int level = Pyramid.previewLevel(width, height); level > 0; level--) {
-            small = small.half();
-        }
+        PixelBuffer small = pixels.preview();
         byte[] preview = small == pixels ? new byte[0] : ImageCodec.encodePng(small);
 
         // 4. Cut it into tiles, so it can be shown without downloading our own upload again

@@ -14,6 +14,7 @@ import com.vividpaintings.painting.PaintingStyle;
 import com.vividpaintings.painting.Slide;
 import com.vividpaintings.painting.Slideshow;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -140,14 +141,15 @@ public final class StyleEditor {
         added.put(entry.artwork().hash(), entry.id());
         List<Slide> slides = data.slides();
         slides.add(Slide.of(entry));
-        setSlides(slides, data.slideshow().mode(), data.slideshow().interval());
+        setSlides(slides, data.slideshow());
     }
 
     /**
      * Change the images or when to switch between them
+     * @param settings Its own images are ignored
      */
-    void setSlides(List<Slide> slides, Slideshow.Mode mode, int interval) {
-        data = data.withSlides(slides, mode, interval);
+    void setSlides(List<Slide> slides, Slideshow settings) {
+        data = data.withSlides(slides, settings);
         unsentSlides = true;
         sendLater();
     }
@@ -187,6 +189,23 @@ public final class StyleEditor {
     }
 
     /**
+     * Change the size while an edge of the painting is dragged, see `dragTo`
+     */
+    public void scaleTo(int width, int height, int x, int y) {
+        style = style.withSize(width, height);
+        dragTo(x, y);
+    }
+
+    /**
+     * Lock the painting, after this it can not be changed anymore
+     */
+    void lock() {
+        // The server would reject everything that arrives later
+        finish();
+        PaintingClient.send(new Packets.LockPainting(painting.entityId()));
+    }
+
+    /**
      * A helper function to send everything that changed, unless the last change was sent just before
      */
     private void sendLater() {
@@ -217,7 +236,7 @@ public final class StyleEditor {
         sendTimer = SEND_INTERVAL;
         List<Packets.SlideChoice> choices = data.slides().stream().map(Slide::artwork)
                 .map(artwork -> new Packets.SlideChoice(artwork.hash(), Optional.ofNullable(added.get(artwork.hash())))).toList();
-        PaintingClient.send(new Packets.EditSlides(nextId(), painting.entityId(), choices, data.slideshow().mode(), data.slideshow().interval()));
+        PaintingClient.send(new Packets.EditSlides(nextId(), painting.entityId(), choices, data.slideshow().withOthers(Collections.emptyList())));
     }
 
     private void send(Optional<UUID> entry) {

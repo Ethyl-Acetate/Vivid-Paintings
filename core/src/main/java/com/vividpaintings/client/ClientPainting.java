@@ -5,6 +5,7 @@ import com.vividpaintings.client.render.SlidePlayer;
 import com.vividpaintings.painting.GridPos;
 import com.vividpaintings.painting.Obstruction;
 import com.vividpaintings.painting.PaintingState;
+import com.vividpaintings.painting.SlidePosition;
 
 public interface ClientPainting {
     /**
@@ -32,9 +33,9 @@ public interface ClientPainting {
     SlidePlayer slides();
 
     /**
-     * Get the number of the image that the server chose, starting at 0. Only used if the slideshow is controlled by redstone
+     * Get what the server told us about the visible image of a slideshow
      */
-    int slide();
+    SlidePosition slidePosition();
 
     /**
      * Get the shortest time between two images of a slideshow that the server allows, in ticks

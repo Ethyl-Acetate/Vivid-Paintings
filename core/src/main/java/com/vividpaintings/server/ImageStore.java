@@ -77,6 +77,15 @@ public final class ImageStore implements AutoCloseable {
         Files.move(file, target, StandardCopyOption.REPLACE_EXISTING);
     }
 
+    /**
+     * Store a file whose content is already in memory, must be called on the disk thread
+     */
+    void write(byte[] data, String hash) throws IOException {
+        Path file = createTemporary();
+        Files.write(file, data);
+        commit(file, hash);
+    }
+
     public void delete(String hash) {
         disk.execute(() -> {
             try {
@@ -142,6 +151,21 @@ public final class ImageStore implements AutoCloseable {
                     if (channel.read(buffer, position + buffer.position()) < 0) return null;
                 }
                 return buffer.array();
+            } catch (IOException e) {
+                VividPaintings.LOGGER.error("Could not read image {}", hash, e);
+                return null;
+            }
+        }, disk);
+    }
+
+    /**
+     * Read a whole file
+     * @return the data, null if it could not be read
+     */
+    CompletableFuture<byte[]> read(String hash) {
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                return Files.readAllBytes(path(hash));
             } catch (IOException e) {
                 VividPaintings.LOGGER.error("Could not read image {}", hash, e);
                 return null;

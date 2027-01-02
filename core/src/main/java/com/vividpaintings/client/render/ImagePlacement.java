@@ -37,22 +37,8 @@ record ImagePlacement(int width, int height, double originA, double originB, dou
      * @param v 0 for the upper edge of the image, 1 for the lower one
      */
     private static double[] corner(PaintingStyle style, PaintingLayout layout, double u, double v) {
-        // 1. Rotate it clockwise, each time the left edge moves to the top
-        for (int i = 0; i < style.rotation(); i++) {
-            double previous = u;
-            u = 1 - v;
-            v = previous;
-        }
-
-        // 2. Mirror the result
-        if (style.mirror() == PaintingStyle.Mirroring.HORIZONTAL) {
-            u = 1 - u;
-        } else if (style.mirror() == PaintingStyle.Mirroring.VERTICAL) {
-            v = 1 - v;
-        }
-
-        // 3. Move it to the center of the painting
-        return new double[]{(u - 0.5) * layout.imageWidth(), (0.5 - v) * layout.imageHeight()};
+        double[] corner = style.toWall(u, v);
+        return new double[]{layout.imageX() + (corner[0] - 0.5) * layout.imageWidth(), layout.imageY() + (0.5 - corner[1]) * layout.imageHeight()};
     }
 
     /**

@@ -23,9 +23,12 @@ import java.util.regex.Pattern;
  * @param flat       Whether only the image is shown, like a sticker without a canvas
  * @param twoSided   Whether the image can be seen from behind, has no effect if there is a background
  * @param filter     How the pixels look up close
+ * @param window     Which part of the image is visible, only used by `Alignment.CROP`
+ * @param coloring   How the colors of the image are changed
  */
 public record PaintingStyle(int width, int height, Alignment alignment, int rotation, Mirroring mirror, int offsetX, int offsetY,
-                            String frame, String background, Glow glow, boolean flat, boolean twoSided, Filter filter) {
+                            String frame, String background, Glow glow, boolean flat, boolean twoSided, Filter filter,
+                            CropWindow window, Coloring coloring) {
     // The maximum side length in blocks
     public static final int MAX_SIZE = 16;
 
@@ -63,7 +66,7 @@ public record PaintingStyle(int width, int height, Alignment alignment, int rota
     public static final int MAX_OFFSET = MAX_SIZE * STEPS;
 
     public static final PaintingStyle DEFAULT = new PaintingStyle(1, 1, Alignment.FIT, 0, Mirroring.NONE, 0, 0,
-            FRAMES.get(0), CANVAS, Glow.OFF, false, false, Filter.DEFAULT);
+            FRAMES.get(0), CANVAS, Glow.OFF, false, false, Filter.DEFAULT, CropWindow.DEFAULT, Coloring.DEFAULT);
 
     public static final Schema<PaintingStyle> SCHEMA = Schema.<PaintingStyle>builder()
             .add("Width", Type.integer(1, MAX_SIZE), DEFAULT.width, PaintingStyle::width)
@@ -79,8 +82,10 @@ public record PaintingStyle(int width, int height, Alignment alignment, int rota
             .add("Flat", Type.bool(), DEFAULT.flat, PaintingStyle::flat)
             .add("TwoSided", Type.bool(), DEFAULT.twoSided, PaintingStyle::twoSided)
             .add("Filter", Type.choice(Filter.class), DEFAULT.filter, PaintingStyle::filter)
+            .add("Window", CropWindow.SCHEMA, DEFAULT.window, PaintingStyle::window)
+            .add("Coloring", Coloring.SCHEMA, DEFAULT.coloring, PaintingStyle::coloring)
             .build(v -> new PaintingStyle(v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next(),
-                    v.next(), v.next(), v.next(), v.next(), v.next(), v.next()));
+                    v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next()));
 
     public enum Alignment {
         FIT, // The painting gets smaller until it has the shape of the image
@@ -129,47 +134,68 @@ public record PaintingStyle(int width, int height, Alignment alignment, int rota
     }
 
     public PaintingStyle withSize(int newWidth, int newHeight) {
-        return new PaintingStyle(newWidth, newHeight, alignment, rotation, mirror, offsetX, offsetY, frame, background, glow, flat, twoSided, filter);
+        return new PaintingStyle(newWidth, newHeight, alignment, rotation, mirror, offsetX, offsetY, frame, background, glow, flat, twoSided, filter,
+                window, coloring);
     }
 
     public PaintingStyle withAlignment(Alignment value) {
-        return new PaintingStyle(width, height, value, rotation, mirror, offsetX, offsetY, frame, background, glow, flat, twoSided, filter);
+        return new PaintingStyle(width, height, value, rotation, mirror, offsetX, offsetY, frame, background, glow, flat, twoSided, filter,
+                window, coloring);
     }
 
     public PaintingStyle withRotation(int value) {
-        return new PaintingStyle(width, height, alignment, value, mirror, offsetX, offsetY, frame, background, glow, flat, twoSided, filter);
+        return new PaintingStyle(width, height, alignment, value, mirror, offsetX, offsetY, frame, background, glow, flat, twoSided, filter,
+                window, coloring);
     }
 
     public PaintingStyle withMirror(Mirroring value) {
-        return new PaintingStyle(width, height, alignment, rotation, value, offsetX, offsetY, frame, background, glow, flat, twoSided, filter);
+        return new PaintingStyle(width, height, alignment, rotation, value, offsetX, offsetY, frame, background, glow, flat, twoSided, filter,
+                window, coloring);
     }
 
     public PaintingStyle withOffset(int newX, int newY) {
-        return new PaintingStyle(width, height, alignment, rotation, mirror, newX, newY, frame, background, glow, flat, twoSided, filter);
+        return new PaintingStyle(width, height, alignment, rotation, mirror, newX, newY, frame, background, glow, flat, twoSided, filter,
+                window, coloring);
     }
 
     public PaintingStyle withFrame(String value) {
-        return new PaintingStyle(width, height, alignment, rotation, mirror, offsetX, offsetY, value, background, glow, flat, twoSided, filter);
+        return new PaintingStyle(width, height, alignment, rotation, mirror, offsetX, offsetY, value, background, glow, flat, twoSided, filter,
+                window, coloring);
     }
 
     public PaintingStyle withBackground(String value) {
-        return new PaintingStyle(width, height, alignment, rotation, mirror, offsetX, offsetY, frame, value, glow, flat, twoSided, filter);
+        return new PaintingStyle(width, height, alignment, rotation, mirror, offsetX, offsetY, frame, value, glow, flat, twoSided, filter,
+                window, coloring);
     }
 
     public PaintingStyle withGlow(Glow value) {
-        return new PaintingStyle(width, height, alignment, rotation, mirror, offsetX, offsetY, frame, background, value, flat, twoSided, filter);
+        return new PaintingStyle(width, height, alignment, rotation, mirror, offsetX, offsetY, frame, background, value, flat, twoSided, filter,
+                window, coloring);
     }
 
     public PaintingStyle withFlat(boolean value) {
-        return new PaintingStyle(width, height, alignment, rotation, mirror, offsetX, offsetY, frame, background, glow, value, twoSided, filter);
+        return new PaintingStyle(width, height, alignment, rotation, mirror, offsetX, offsetY, frame, background, glow, value, twoSided, filter,
+                window, coloring);
     }
 
     public PaintingStyle withTwoSided(boolean value) {
-        return new PaintingStyle(width, height, alignment, rotation, mirror, offsetX, offsetY, frame, background, glow, flat, value, filter);
+        return new PaintingStyle(width, height, alignment, rotation, mirror, offsetX, offsetY, frame, background, glow, flat, value, filter,
+                window, coloring);
     }
 
     public PaintingStyle withFilter(Filter value) {
-        return new PaintingStyle(width, height, alignment, rotation, mirror, offsetX, offsetY, frame, background, glow, flat, twoSided, value);
+        return new PaintingStyle(width, height, alignment, rotation, mirror, offsetX, offsetY, frame, background, glow, flat, twoSided, value,
+                window, coloring);
+    }
+
+    public PaintingStyle withWindow(CropWindow value) {
+        return new PaintingStyle(width, height, alignment, rotation, mirror, offsetX, offsetY, frame, background, glow, flat, twoSided, filter,
+                value, coloring);
+    }
+
+    public PaintingStyle withColoring(Coloring value) {
+        return new PaintingStyle(width, height, alignment, rotation, mirror, offsetX, offsetY, frame, background, glow, flat, twoSided, filter,
+                window, value);
     }
 
     /**
@@ -187,6 +213,47 @@ public record PaintingStyle(int width, int height, Alignment alignment, int rota
         PaintingStyle turned = withRotation((rotation + (mirror == Mirroring.NONE ? 1 : 3)) % 4);
         // If the painting has the shape of the image, it turns together with it
         return alignment == Alignment.FIT ? turned.withSize(height, width) : turned;
+    }
+
+    /**
+     * Find out where a point of the image is after rotating and mirroring it
+     * @param u 0 for the left edge, 1 for the right one
+     * @param v 0 for the upper edge, 1 for the lower one
+     * @return  the same two numbers for the image as it hangs on the wall
+     */
+    public double[] toWall(double u, double v) {
+        // 1. Rotate it clockwise, each time the left edge moves to the top
+        for (int i = 0; i < rotation; i++) {
+            double previous = u;
+            u = 1 - v;
+            v = previous;
+        }
+
+        // 2. Mirror the result
+        if (mirror == Mirroring.HORIZONTAL) {
+            u = 1 - u;
+        } else if (mirror == Mirroring.VERTICAL) {
+            v = 1 - v;
+        }
+        return new double[]{u, v};
+    }
+
+    /**
+     * The opposite of `toWall`
+     */
+    public double[] fromWall(double u, double v) {
+        // Everything has to be undone in the opposite order
+        if (mirror == Mirroring.HORIZONTAL) {
+            u = 1 - u;
+        } else if (mirror == Mirroring.VERTICAL) {
+            v = 1 - v;
+        }
+        for (int i = 0; i < rotation; i++) {
+            double previous = u;
+            u = v;
+            v = 1 - previous;
+        }
+        return new double[]{u, v};
     }
 
     /**

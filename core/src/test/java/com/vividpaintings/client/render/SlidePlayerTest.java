@@ -84,7 +84,7 @@ class SlidePlayerTest {
      * Helper to hang up a slideshow
      */
     private static TestClient.Painting painting(List<Slide> slides, Slideshow.Mode mode, int interval) {
-        PaintingData data = PaintingData.DEFAULT.withUpgrade(PaintingData.Upgrade.SLIDESHOW).withSlides(slides, mode, interval);
+        PaintingData data = PaintingData.DEFAULT.withUpgrade(PaintingData.Upgrade.SLIDESHOW).withSlides(slides, Slideshow.of(mode, interval));
         return new TestClient.Painting(PaintingState.DEFAULT.withData(data));
     }
 
@@ -212,7 +212,7 @@ class SlidePlayerTest {
         MuteList list = MuteList.get();
         List<Slide> mixed = new ArrayList<>(slides.subList(0, 3));
         UUID bob = new UUID(3, 4);
-        mixed.set(1, new Slide(slides.get(1).artwork(), bob, "Bob"));
+        mixed.set(1, new Slide(slides.get(1).artwork(), bob, "Bob", ""));
         list.setUploader(bob, "Bob", true);
         TestClient.Painting painting = painting(mixed, Slideshow.Mode.PULSE, 20);
         client.waitFor(() -> draw(painting) == 0 && isReady(mixed.get(0)));
@@ -235,10 +235,10 @@ class SlidePlayerTest {
         TestClient.Painting painting = painting(slides, Slideshow.Mode.PULSE, 20);
         painting.slide = 1;
         client.waitFor(() -> draw(painting) == 1 && isReady(slides.get(1)));
-        painting.place(painting.block(), painting.state().withData(painting.state().data().withSlides(slides.subList(3, 5), Slideshow.Mode.PULSE, 20)));
+        painting.place(painting.block(), painting.state().withData(painting.state().data().withSlides(slides.subList(3, 5), Slideshow.of(Slideshow.Mode.PULSE, 20))));
         assertEquals(slides.get(3), painting.slides().visible(painting));
         assertEquals(slides.get(4), painting.slides().update(painting));
-        painting.place(painting.block(), painting.state().withData(painting.state().data().withSlides(slides.subList(5, 6), Slideshow.Mode.PULSE, 20)));
+        painting.place(painting.block(), painting.state().withData(painting.state().data().withSlides(slides.subList(5, 6), Slideshow.of(Slideshow.Mode.PULSE, 20))));
         assertEquals(slides.get(5), painting.slides().update(painting));
     }
 }

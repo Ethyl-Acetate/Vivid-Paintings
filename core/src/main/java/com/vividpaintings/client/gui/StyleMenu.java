@@ -27,6 +27,9 @@ public class StyleMenu extends Menu {
 
     private static final int ROW = 22;
 
+    // Width of the button that locks the painting
+    private static final int LOCK = 48;
+
     // The side length of the preview of a block
     private static final int ICON = 16;
 
@@ -73,12 +76,16 @@ public class StyleMenu extends Menu {
 
         // 2. How the image is placed, this makes no difference without an image
         y += ROW;
-        choice(MARGIN, y, INNER, "alignment", PaintingStyle.Alignment.values(), PaintingStyle::alignment, value -> {
+        boolean crops = style.alignment() == PaintingStyle.Alignment.CROP && !artwork.isBlank();
+        choice(MARGIN, y, crops ? HALF : INNER, "alignment", PaintingStyle.Alignment.values(), PaintingStyle::alignment, value -> {
             PaintingStyle changed = editor.style().withAlignment(value);
             // The painting gets the shape of the image again
             boolean fit = value == PaintingStyle.Alignment.FIT;
             return fit ? changed.fittedTo(editor.artwork(), Math.max(changed.width(), changed.height())) : changed;
         }).setEnabled(!artwork.isBlank());
+        if (crops) {
+            host.button(SECOND, y, HALF, Text.of("crop"), () -> open(new CropMenu(editor))).setHint(Text.of("crop_hint"));
+        }
         y += ROW;
         // The angle is not shown, as it would seem to go backwards if the image is mirrored
         host.button(MARGIN, y, HALF, Text.of("rotation"), () -> {
@@ -109,7 +116,8 @@ public class StyleMenu extends Menu {
 
         // 5. Everything else
         y += ROW;
-        choice(MARGIN, y, INNER, "filter", PaintingStyle.Filter.values(), PaintingStyle::filter, value -> editor.style().withFilter(value));
+        choice(MARGIN, y, HALF, "filter", PaintingStyle.Filter.values(), PaintingStyle::filter, value -> editor.style().withFilter(value));
+        host.button(SECOND, y, HALF, Text.of("coloring"), () -> open(new ColorMenu(editor))).setHint(Text.of("coloring_hint")).setEnabled(!artwork.isBlank());
         y += ROW;
         boolean canGlow = painting.state().data().has(PaintingData.Upgrade.GLOWING);
         host.checkbox(MARGIN, y, checkboxLabel("glowing", canGlow), style.glow() != PaintingStyle.Glow.OFF,
@@ -124,6 +132,10 @@ public class StyleMenu extends Menu {
         boolean openBack = style.hasOpenBack();
         host.checkbox(MARGIN, y, checkboxLabel("two_sided", openBack), style.twoSided(), value -> apply(editor.style().withTwoSided(value)))
                 .setHint(Text.of("two_sided_hint")).setEnabled(openBack);
+        host.button(MARGIN + INNER - LOCK, y, LOCK, Text.of("lock"), () -> {
+            editor.lock();
+            close();
+        }).setHint(Text.of("lock_hint"));
 
         // 6. Other menus
         boolean canSlide = painting.state().data().has(PaintingData.Upgrade.SLIDESHOW);
@@ -137,7 +149,7 @@ public class StyleMenu extends Menu {
      * A helper function to get the label of a checkbox
      * <br>Disabled checkboxes of Minecraft look like all others, so their label has to show it
      */
-    private static Text checkboxLabel(String key, boolean enabled) {
+    static Text checkboxLabel(String key, boolean enabled) {
         return enabled ? Text.of(key) : Text.of(key).colored(DISABLED);
     }
 

@@ -5,18 +5,23 @@ import com.mojang.authlib.GameProfile;
 import com.vividpaintings.Content;
 import com.vividpaintings.Platform;
 import com.vividpaintings.VividPaintings;
+import com.vividpaintings.entity.PaintingAccess;
 import com.vividpaintings.entity.PaintingEntity;
+import com.vividpaintings.entity.PaintingItem;
+import com.vividpaintings.entity.WandItem;
 import com.vividpaintings.network.Network;
 import com.vividpaintings.painting.GridPos;
 import com.vividpaintings.painting.PaintingShape;
 import com.vividpaintings.painting.PaintingState;
-import net.minecraft.core.BlockPos;
+import com.vividpaintings.painting.Wand;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.item.ItemStack;
 
-import java.util.List;
+import java.util.OptionalInt;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 /**
  * An upload can take longer than the life of a player, and Minecraft creates a new object after each death.
@@ -96,11 +101,53 @@ public record GameUser(MinecraftServer server, GameProfile profile) implements U
         }
     }
 
+    /**
+     * Get the own limit of the player, the mod loader knows where to ask
+     */
+    @Override
+    public OptionalInt findLimit(QuotaLimit limit) {
+        ServerPlayer player = player();
+        return player == null ? OptionalInt.empty() : Platform.get().findLimit(player, limit);
+    }
+
+    /**
+     * The client already changed its own wand, so nothing has to be shown
+     * <br>Minecraft would send the item at the end of the tick, but it has to arrive before our answer
+     */
+    @Override
+    public void setWandMode(Wand.Mode mode) {
+        ServerPlayer player = player();
+        // The player could have put it away in the meantime
+        if (player != null && player.getMainHandItem().getItem() instanceof WandItem) {
+            WandItem.setData(player.getMainHandItem(), WandItem.dataOf(player.getMainHandItem()).withMode(mode));
+            player.containerMenu.broadcastChanges();
+        }
+    }
+
+    /**
+     * Check whether an image is visible on a painting nearby or in the tooltip of an item
+     */
     @Override
     public boolean sees(String file) {
         ServerPlayer player = player();
-        return player != null && !player.level().getEntitiesOfClass(PaintingEntity.class, player.getBoundingBox().inflate(VISIBLE_DISTANCE),
+        if (player == null) return false;
+
+        // 1. Items, the menu of a chest does not contain everything that the player wears or holds
+        if (uses(player.containerMenu.getCarried(), file)) return true;
+        if (Stream.of(player.containerMenu, player.inventoryMenu).flatMap(menu -> menu.slots.stream()).anyMatch(slot -> uses(slot.getItem(), file))) {
+            return true;
+        }
+
+        // 2. Paintings
+        return !player.level().getEntitiesOfClass(PaintingEntity.class, player.getBoundingBox().inflate(VISIBLE_DISTANCE),
                 painting -> painting.state().data().uses(file)).isEmpty();
+    }
+
+    /**
+     * Helper to check whether an item contains an image
+     */
+    private static boolean uses(ItemStack stack, String file) {
+        return stack.getItem() instanceof PaintingItem && PaintingItem.dataOf(stack).uses(file);
     }
 
     @Override
@@ -119,31 +166,12 @@ public record GameUser(MinecraftServer server, GameProfile profile) implements U
     /**
      * A painting that the player wants to change
      */
-    private record Target(ServerPlayer player, PaintingEntity painting) implements WorldPainting {
-        @Override
-        public PaintingState state() {
-            return painting.state();
-        }
+    private static final class Target extends PaintingAccess {
+        private final ServerPlayer player;
 
-        @Override
-        public GridPos block() {
-            return painting.block();
-        }
-
-        @Override
-        public void place(GridPos block, PaintingState state) {
-            painting.place(block, state);
-        }
-
-        @Override
-        public boolean isWall(GridPos block) {
-            BlockPos pos = PaintingEntity.toBlockPos(block);
-            return painting.level().isLoaded(pos) && painting.isWall(pos);
-        }
-
-        @Override
-        public List<PaintingShape> neighbors(PaintingShape area) {
-            return painting.neighbors(area).stream().map(PaintingEntity::shape).toList();
+        private Target(ServerPlayer player, PaintingEntity painting) {
+            super(painting);
+            this.player = player;
         }
 
         @Override

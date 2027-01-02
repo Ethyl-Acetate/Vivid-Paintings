@@ -62,6 +62,18 @@ public final class PixelBuffer {
     }
 
     /**
+     * Create the preview of an image, which is one of its own pyramid levels
+     * @return the smaller image, or the same one if it is small enough to need no preview
+     */
+    public PixelBuffer preview() {
+        PixelBuffer small = this;
+        for (int level = Pyramid.previewLevel(width, height); level > 0; level--) {
+            small = small.half();
+        }
+        return small;
+    }
+
+    /**
      * Create a smaller image of any size
      * <br>Each new pixel is the average of the area it covers, so nothing is skipped and thin lines do not disappear
      * @param newWidth  The new width, not bigger than the current one

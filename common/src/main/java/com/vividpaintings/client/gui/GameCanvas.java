@@ -79,6 +79,15 @@ public record GameCanvas(GuiGraphics graphics) implements Canvas {
         graphics.drawCenteredString(font(), translate(text), x, y, color);
     }
 
+    /**
+     * Draw a text that ends at a certain position
+     */
+    @Override
+    public void rightText(Text text, int right, int y, int color) {
+        Component translated = translate(text);
+        graphics.drawString(font(), translated, right - font().width(translated), y, color);
+    }
+
     @Override
     public void tooltip(List<Text> lines, int x, int y) {
         graphics.renderTooltip(font(), lines.stream().flatMap(line -> font().split(translate(line), TOOLTIP_WIDTH).stream()).toList(), x, y);

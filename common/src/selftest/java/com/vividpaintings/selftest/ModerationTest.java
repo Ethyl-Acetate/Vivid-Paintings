@@ -133,7 +133,7 @@ final class ModerationTest {
         Artwork other = second.artwork();
         Artwork fake = new Artwork(real.hash(), other.preview(), real.width(), real.height(), real.alpha());
         GalleryEntry entry = new GalleryEntry(new UUID(6, 1), fake, "Nice landscape", MALLORY, "Mallory", false, true, 4, 2, List.of(), 1,
-                first.fileSize(), second.previewSize());
+                first.fileSize(), second.previewSize(), "");
         PaintingEntity painting = test.show(new BlockPos(0, SelfTest.GROUND + 8, 0), Direction.SOUTH, Direction.UP, Artwork.BLANK,
                 SelfTest.style(4, 3, PaintingStyle.FRAMES.get(0), false, false));
         test.look(painting.position().add(0, 0, 4), 180);
@@ -451,7 +451,7 @@ final class ModerationTest {
             test.waitUntil("resources loaded", () -> client.getOverlay() == null);
             GalleryEntry uploaded = test.upload("photo_12.jpg");
             GalleryEntry entry = new GalleryEntry(new UUID(6, 2), uploaded.artwork(), "Nice landscape", MALLORY, "Mallory", false, true, 4, 2, List.of(), 1,
-                    uploaded.fileSize(), uploaded.previewSize());
+                    uploaded.fileSize(), uploaded.previewSize(), "");
             test.onServer(() -> {
                 PaintingServer.get().gallery().put(entry);
                 test.receive(new Packets.Report(Optional.of(entry.id()), 0, "", "This is not a landscape at all, and it does not belong on this server"));

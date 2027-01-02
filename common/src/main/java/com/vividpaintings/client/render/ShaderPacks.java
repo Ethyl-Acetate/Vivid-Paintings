@@ -7,28 +7,47 @@ import java.lang.invoke.MethodType;
 
 public final class ShaderPacks {
     // `null` if Iris is not installed
-    private static final MethodHandle IN_USE = find();
+    private static final MethodHandle IN_USE = find("isShaderPackInUse");
+    private static final MethodHandle DRAWS_SHADOWS = find("isRenderingShadowPass");
 
     private ShaderPacks() {
     }
 
-    private static MethodHandle find() {
+    /**
+     * Helper to search for a method of Iris that answers a question
+     */
+    private static MethodHandle find(String name) {
         try {
             Class<?> api = Class.forName("net.irisshaders.iris.api.v0.IrisApi");
             Object instance = api.getMethod("getInstance").invoke(null);
-            return MethodHandles.publicLookup().findVirtual(api, "isShaderPackInUse", MethodType.methodType(boolean.class)).bindTo(instance);
+            return MethodHandles.publicLookup().findVirtual(api, name, MethodType.methodType(boolean.class)).bindTo(instance);
         } catch (ReflectiveOperationException | LinkageError e) {
             // Not installed
             return null;
         }
     }
 
-    public static boolean inUse() {
-        if (IN_USE == null) return false;
+    /**
+     * Helper to ask Iris
+     * @return the answer, also false if it is not installed
+     */
+    private static boolean ask(MethodHandle question) {
+        if (question == null) return false;
         try {
-            return (boolean) IN_USE.invoke();
+            return (boolean) question.invoke();
         } catch (Throwable e) {
             return false;
         }
+    }
+
+    public static boolean inUse() {
+        return ask(IN_USE);
+    }
+
+    /**
+     * Check whether everything is drawn from the view of the sun at the moment
+     */
+    static boolean drawsShadows() {
+        return ask(DRAWS_SHADOWS);
     }
 }

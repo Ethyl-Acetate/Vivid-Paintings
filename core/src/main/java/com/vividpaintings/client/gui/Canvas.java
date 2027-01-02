@@ -27,6 +27,11 @@ public interface Canvas {
     void centeredText(Text text, int x, int y, int color);
 
     /**
+     * Draw a text that ends at `right`
+     */
+    void rightText(Text text, int right, int y, int color);
+
+    /**
      * Show a box next to the mouse, each text starts a new line and has its own color. Long texts need several lines
      */
     void tooltip(List<Text> lines, int x, int y);

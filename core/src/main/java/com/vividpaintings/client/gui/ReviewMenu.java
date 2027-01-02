@@ -254,11 +254,16 @@ public class ReviewMenu extends Menu {
         // 1. Who uploaded it
         Artwork artwork = entry.artwork();
         canvas.centeredText(Text.literal(entry.name()), width / 2, TOP, Text.WHITE);
-        canvas.centeredText(Text.of("details", entry.ownerName(), artwork.width(), artwork.height()), width / 2, TOP + 11, Text.GRAY);
+        canvas.centeredText(Text.of("details", Text.uploaderOf(entry), artwork.width(), artwork.height()), width / 2, TOP + 11, Text.GRAY);
+
+        // Tell which banned image it could be, so a moderator knows what to look for
+        content.similar().ifPresent(similar -> canvas.centeredText(Text.of("similar_image",
+                similar.name().isEmpty() ? similar.hash().substring(0, SHORT_HASH) : similar.name(), similar.uploaderName(), date(similar.created())),
+                width / 2, TOP + 22, Text.YELLOW));
 
         // 2. The original, and next to it what others see from far away
         int lines = reportLines();
-        int top = TOP + 35;
+        int top = TOP + (content.similar().isPresent() ? 46 : 35);
         int areaHeight = height - 54 - lines * LINE - (lines > 0 ? 4 : 0) - top;
         int mainWidth = artwork.hasPreview() ? total() * 3 / 4 - GAP : total();
         canvas.centeredText(Text.of("original_file"), left + mainWidth / 2, top - 11, Text.GRAY);

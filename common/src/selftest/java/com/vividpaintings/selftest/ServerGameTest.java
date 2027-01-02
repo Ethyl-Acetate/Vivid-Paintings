@@ -20,6 +20,7 @@ import com.vividpaintings.painting.GallerySearch;
 import com.vividpaintings.painting.PaintingData;
 import com.vividpaintings.painting.PaintingStyle;
 import com.vividpaintings.painting.Slide;
+import com.vividpaintings.painting.SlidePosition;
 import com.vividpaintings.painting.Slideshow;
 import com.vividpaintings.painting.Wand;
 import com.vividpaintings.server.GameServer;
@@ -127,7 +128,7 @@ public final class ServerGameTest {
             player.moveTo(wall.getX() + 0.5, wall.getY() - 1, wall.getZ() + 3);
 
             // 2. Upload an image
-            send(player, new Packets.UploadStart(1, artwork, "game test", false, 1, 1, file.length, 0));
+            send(player, new Packets.UploadStart(1, artwork, "game test", false, 1, 1, List.of(), file.length, 0));
         }).thenExecuteAfter(20, () -> send(player, new Packets.UploadChunk(file))).thenWaitUntil(() -> {
             helper.assertTrue(find(player) != null, "The image is not in the gallery");
         }).thenExecute(() -> {
@@ -531,11 +532,11 @@ public final class ServerGameTest {
 
             // 2. This image is too big for the new limit, the server does not have to be restarted for it
             send(admin, new Packets.ConfigChange(List.of(new Packets.Setting("maxImageSide", "32"))));
-            send(uploader, new Packets.UploadStart(1, artwork, "game test", false, 1, 1, file.length, 0));
+            send(uploader, new Packets.UploadStart(1, artwork, "game test", false, 1, 1, List.of(), file.length, 0));
         }).thenExecuteAfter(20, () -> {
             helper.assertTrue(!isUploading(folder), "An image over the limit is accepted");
             run(admin.createCommandSourceStack(), "config maxImageSide default");
-            send(uploader, new Packets.UploadStart(2, artwork, "game test", false, 1, 1, file.length, 0));
+            send(uploader, new Packets.UploadStart(2, artwork, "game test", false, 1, 1, List.of(), file.length, 0));
         }).thenExecuteAfter(20, () -> send(uploader, new Packets.UploadChunk(file))).thenWaitUntil(() -> {
             helper.assertTrue(find(uploader) != null, "The image is not in the gallery");
         }).thenExecute(() -> {
@@ -567,13 +568,13 @@ public final class ServerGameTest {
             List<String> answers = run(admin.createCommandSourceStack(), "ban " + artwork.hash().substring(0, 12));
             helper.assertTrue(find(uploader) == null && answers.size() == 1, "The image was not deleted: " + answers);
             helper.assertTrue(server.moderation().openCases() == 0, "The report is still there");
-            send(uploader, new Packets.UploadStart(3, artwork, "game test", false, 1, 1, file.length, 0));
+            send(uploader, new Packets.UploadStart(3, artwork, "game test", false, 1, 1, List.of(), file.length, 0));
         }).thenExecuteAfter(20, () -> {
             helper.assertTrue(!exists(folder, artwork.hash()) && !isUploading(folder), "The banned image is still there");
 
             // 7. Allow it again
             run(admin.server.createCommandSourceStack(), "unban " + artwork.hash());
-            send(uploader, new Packets.UploadStart(4, artwork, "game test", false, 1, 1, file.length, 0));
+            send(uploader, new Packets.UploadStart(4, artwork, "game test", false, 1, 1, List.of(), file.length, 0));
         }).thenExecuteAfter(20, () -> send(uploader, new Packets.UploadChunk(file))).thenWaitUntil(() -> {
             helper.assertTrue(find(uploader) != null, "The image can not be uploaded after unbanning it");
         }).thenExecute(() -> {
@@ -613,8 +614,8 @@ public final class ServerGameTest {
         List<Long> changes = new ArrayList<>();
         int[] last = new int[1];
         helper.onEachTick(() -> {
-            if (painting.slide() != last[0]) {
-                last[0] = painting.slide();
+            if (painting.page() != last[0]) {
+                last[0] = painting.page();
                 changes.add(level.getGameTime());
             }
         });
@@ -656,10 +657,10 @@ public final class ServerGameTest {
             CompoundTag tag = painting.saveWithoutId(new CompoundTag());
             PaintingEntity loaded = new PaintingEntity(level, BlockPos.ZERO, Direction.NORTH, Direction.UP);
             loaded.load(tag);
-            helper.assertTrue(painting.slide() == 0 && loaded.slide() == 0, "Another image is visible after loading");
+            helper.assertTrue(painting.page() == 0 && loaded.page() == 0, "Another image is visible after loading");
             tag.putInt(SlideSwitch.KEY, 2);
             loaded.load(tag);
-            helper.assertTrue(loaded.slide() == 2 && loaded.state().equals(painting.state()), "The image was not saved");
+            helper.assertTrue(loaded.page() == 2 && loaded.state().equals(painting.state()), "The image was not saved");
 
             // 6. Two observers that look at each other are the fastest clock that is easy to build
             changes.clear();
@@ -691,12 +692,11 @@ public final class ServerGameTest {
         }).thenExecuteAfter(WAIT, () -> {
             expectSlide(helper, painting, 15, "with a redstone torch below the wall");
 
-            // 9. A timer does not need the server at all
-            changes.clear();
+            // 9. The server sends nothing for a timer, as the clients calculate the same on their own
             painting.setState(painting.state().withData(slideshow(4, Slideshow.Mode.TIMER)));
             Config.server().minSlideTicks = 7;
         }).thenExecuteAfter(3 * WAIT, () -> {
-            helper.assertTrue(changes.isEmpty() && !painting.saveWithoutId(new CompoundTag()).contains(SlideSwitch.KEY), "The server switches a timer");
+            helper.assertTrue(painting.slidePosition().equals(SlidePosition.START), "The server switches a timer");
             helper.assertTrue(painting.fastestSlides() == 7, "The clients do not know the new limit");
             Config.server().minSlideTicks = new Config.Server().minSlideTicks;
 
@@ -729,18 +729,18 @@ public final class ServerGameTest {
      * Helper to check which image of a slideshow is visible
      */
     private static void expectSlide(GameTestHelper helper, PaintingEntity painting, int expected, String situation) {
-        helper.assertTrue(painting.slide() == expected, "Image " + painting.slide() + " instead of " + expected + " is visible " + situation);
+        helper.assertTrue(painting.page() == expected, "Image " + painting.page() + " instead of " + expected + " is visible " + situation);
     }
 
     /**
      * Helper to create a slideshow
      */
-    private static PaintingData slideshow(int count, Slideshow.Mode mode) {
+    static PaintingData slideshow(int count, Slideshow.Mode mode) {
         List<Slide> slides = new ArrayList<>();
         for (int i = 0; i < count; i++) {
-            slides.add(new Slide(new Artwork(Hash.of(new byte[i + 1]), "", 300, 100, false), Slide.NOBODY, ""));
+            slides.add(new Slide(new Artwork(Hash.of(new byte[i + 1]), "", 300, 100, false), Slide.NOBODY, "", ""));
         }
-        return PaintingData.DEFAULT.withUpgrade(PaintingData.Upgrade.SLIDESHOW).withStyle(PaintingStyle.DEFAULT.withSize(3, 1)).withSlides(slides, mode, 20);
+        return PaintingData.DEFAULT.withUpgrade(PaintingData.Upgrade.SLIDESHOW).withStyle(PaintingStyle.DEFAULT.withSize(3, 1)).withSlides(slides, Slideshow.of(mode, 20));
     }
 
     /**
@@ -755,7 +755,7 @@ public final class ServerGameTest {
      * @param text Everything behind its name
      * @return     the answers in the language of the server
      */
-    private static List<String> run(CommandSourceStack source, String text) {
+    static List<String> run(CommandSourceStack source, String text) {
         List<String> answers = new ArrayList<>();
         source.getServer().getCommands().performPrefixedCommand(source.withSource(new CommandSource() {
             /**
@@ -815,14 +815,10 @@ public final class ServerGameTest {
     }
 
     /**
-     * Sneak and click into the air until the wand has a certain mode
+     * Switch the wand to a certain mode, in the game the menu or the mouse wheel does this
      */
     private static void switchTo(GameTestHelper helper, ServerPlayer player, Wand.Mode mode) {
-        player.setShiftKeyDown(true);
-        for (int i = 0; i < Wand.Mode.values().length && wandOf(player).mode() != mode; i++) {
-            clickAir(player);
-        }
-        player.setShiftKeyDown(false);
+        send(player, new Packets.WandMode(1, mode));
         helper.assertTrue(wandOf(player).mode() == mode, "The wand can not be switched to " + mode);
     }
 
@@ -863,7 +859,7 @@ public final class ServerGameTest {
     /**
      * Players stay on the server after a test, so at least let them forget everything
      */
-    private static void leave(ServerPlayer player) {
+    static void leave(ServerPlayer player) {
         player.getInventory().clearContent();
         PaintingServer.get().playerLeft(player.getUUID());
     }
@@ -886,7 +882,7 @@ public final class ServerGameTest {
     /**
      * Helper to add a painting that belongs to a player
      */
-    private static PaintingEntity hangUp(GameTestHelper helper, BlockPos pos, Player owner) {
+    static PaintingEntity hangUp(GameTestHelper helper, BlockPos pos, Player owner) {
         PaintingEntity painting = create(helper, pos);
         own(painting, owner);
         helper.assertTrue(painting.survives() && helper.getLevel().addFreshEntity(painting), "The painting can not be placed at " + pos);
@@ -896,7 +892,7 @@ public final class ServerGameTest {
     /**
      * Let the server handle a packet as if the player sent it
      */
-    private static void send(ServerPlayer player, Packet packet) {
+    static void send(ServerPlayer player, Packet packet) {
         PaintingServer.get().receive(new GameUser(player), Protocol.encode(packet));
     }
 

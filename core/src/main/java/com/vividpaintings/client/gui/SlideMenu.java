@@ -1,7 +1,6 @@
 // `SlideMenu.java`: Chooses the images of a slideshow, their order and when to switch between them
 package com.vividpaintings.client.gui;
 
-import com.vividpaintings.network.Packets;
 import com.vividpaintings.painting.PaintingStyle;
 import com.vividpaintings.painting.Slide;
 import com.vividpaintings.painting.Slideshow;
@@ -11,7 +10,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.stream.IntStream;
 
-public class SlideMenu extends Menu {
+public class SlideMenu extends StylePage {
     // The intervals the player can choose from, in ticks. Most of them are easy to read in seconds or minutes
     private static final int[] INTERVALS = {1, 2, 5, 10, 15, 20, 30, 40, 60, 100, 200, 300, 400, 600, 1200, 2400, 6000, 12000, 36000, 72000};
 
@@ -28,19 +27,17 @@ public class SlideMenu extends Menu {
     private static final int CELL_WIDTH = (StyleMenu.INNER - (COLUMNS - 1) * GAP) / COLUMNS;
 
     // Where the images start, and the height of the buttons below them including some space
-    private static final int TOP = 66;
+    private static final int TOP = 85;
     private static final int BOTTOM = 50;
 
     // The size of the number on each image
     private static final int NUMBER_WIDTH = 15;
     private static final int NUMBER_HEIGHT = 11;
 
-    private final StyleEditor editor;
     private int selected; // The number of the image that the buttons change
 
     public SlideMenu(StyleEditor editor) {
-        super(Text.of("slides"), editor.painting());
-        this.editor = editor;
+        super(Text.of("slides"), editor);
     }
 
     @Override
@@ -52,21 +49,31 @@ public class SlideMenu extends Menu {
         // 1. When to switch to the next image
         Slideshow.Mode[] modes = Slideshow.Mode.values();
         host.button(StyleMenu.MARGIN, 20, StyleMenu.INNER, Text.of("slide_mode." + slideshow.mode().name().toLowerCase(Locale.ROOT)), () -> {
-            editor.setSlides(slides, modes[(slideshow.mode().ordinal() + 1) % modes.length], slideshow.interval());
+            editor.setSlides(slides, slideshow.withMode(modes[(slideshow.mode().ordinal() + 1) % modes.length]));
             host.rebuild();
         }).setHint(Text.of("slide_mode_hint"));
         int[] intervals = intervals(painting.fastestSlides());
         host.slider(StyleMenu.MARGIN, 42, StyleMenu.INNER, 0, intervals.length - 1, closest(intervals, slideshow.interval()),
-                        v -> describe(intervals[v]), v -> editor.setSlides(editor.slides(), editor.slideshow().mode(), intervals[v]))
+                        v -> describe(intervals[v]), v -> editor.setSlides(editor.slides(), editor.slideshow().withInterval(intervals[v])))
                 .setHint(Text.of("slide_interval_hint")).setEnabled(slideshow.mode() == Slideshow.Mode.TIMER);
 
-        // 2. The images
+        // 2. The order, and whether players can turn the pages. Both make no sense in every mode
+        boolean canShuffle = slideshow.mode().canShuffle();
+        host.checkbox(StyleMenu.MARGIN, 65, StyleMenu.checkboxLabel("slide_shuffle", canShuffle), slideshow.shuffle(),
+                        value -> editor.setSlides(editor.slides(), editor.slideshow().withShuffle(value)))
+                .setHint(Text.of("slide_shuffle_hint")).setEnabled(canShuffle);
+        boolean canClick = !slideshow.mode().usesRedstone();
+        host.checkbox(StyleMenu.SECOND, 65, StyleMenu.checkboxLabel("slide_click", canClick), slideshow.clickable(),
+                        value -> editor.setSlides(editor.slides(), editor.slideshow().withClickable(value)))
+                .setHint(Text.of("slide_click_hint")).setEnabled(canClick);
+
+        // 3. The images
         int cellHeight = Math.min(CELL_WIDTH, (height - TOP - BOTTOM - (ROWS - 1) * GAP) / ROWS);
         for (int i = 0; i < slides.size(); i++) {
             addSlide(i, slides.get(i), StyleMenu.MARGIN + i % COLUMNS * (CELL_WIDTH + GAP), TOP + i / COLUMNS * (cellHeight + GAP), cellHeight);
         }
 
-        // 3. What to do with the selected one. A painting without any image is not a slideshow, so the last one has to stay
+        // 4. What to do with the selected one. A painting without any image is not a slideshow, so the last one has to stay
         int y = height - 48;
         host.button(StyleMenu.MARGIN, y, 20, Text.literal("\u2190"), () -> move(-1)).setHint(Text.of("slide_earlier")).setEnabled(selected > 0);
         host.button(StyleMenu.MARGIN + 22, y, 20, Text.literal("\u2192"), () -> move(1)).setHint(Text.of("slide_later"))
@@ -76,9 +83,8 @@ public class SlideMenu extends Menu {
         host.button(StyleMenu.MARGIN + StyleMenu.INNER - buttonWidth, y, buttonWidth, Text.of("add_slides"), this::add)
                 .setHint(Text.of("add_slides_hint", Slideshow.MAX_SLIDES)).setEnabled(!editor.isFull());
 
-        // 4. Other menus
-        host.button(StyleMenu.MARGIN, height - 24, StyleMenu.HALF, Text.of("back"), this::close);
-        host.button(StyleMenu.SECOND, height - 24, StyleMenu.HALF, Text.of("done"), () -> open(null));
+        // 5. Other menus
+        addExits();
     }
 
     /**
@@ -87,8 +93,9 @@ public class SlideMenu extends Menu {
     private void addSlide(int index, Slide slide, int x, int y, int cellHeight) {
         Text number = Text.literal(number(index));
         // Very old paintings do not know who uploaded their image
-        Text hint = slide.uploaderName().isEmpty() ? Text.of("pixels", slide.artwork().width(), slide.artwork().height()) :
+        Text size = slide.uploaderName().isEmpty() ? Text.of("pixels", slide.artwork().width(), slide.artwork().height()) :
                 Text.of("details", slide.uploaderName(), slide.artwork().width(), slide.artwork().height());
+        Text hint = slide.name().isEmpty() ? size : Text.of("named", slide.name(), size);
         host.customButton(x, y, CELL_WIDTH, cellHeight, number, (canvas, hovered) -> {
             canvas.fill(x, y, x + CELL_WIDTH, y + cellHeight, index == selected ? 0xFFFFFFFF : hovered ? 0xFFAAAAAA : 0xFF303030);
             canvas.fill(x + 1, y + 1, x + CELL_WIDTH - 1, y + cellHeight - 1, 0xFF101010);
@@ -147,7 +154,7 @@ public class SlideMenu extends Menu {
         // Only the first image decides about the shape of the painting, so it needs a fitting size if it is a new one
         Slide first = slides.get(0);
         boolean sameFirst = first.artwork().equals(editor.artwork());
-        editor.setSlides(slides, editor.slideshow().mode(), editor.slideshow().interval());
+        editor.setSlides(slides, editor.slideshow());
         PaintingStyle style = editor.style();
         if (!sameFirst && style.alignment() == PaintingStyle.Alignment.FIT) {
             editor.apply(style.fittedTo(first.artwork(), Math.max(style.width(), style.height())));
@@ -180,47 +187,11 @@ public class SlideMenu extends Menu {
     }
 
     /**
-     * Handle the answer of the server
-     */
-    @Override
-    public void edited(Packets.PaintingEdited result) {
-        if (editor.receive(result)) {
-            // Show which images the painting really has
-            host.rebuild();
-        }
-    }
-
-    @Override
-    public void tick() {
-        super.tick();
-        editor.tick();
-    }
-
-    @Override
-    public void close() {
-        open(new StyleMenu(editor));
-    }
-
-    @Override
-    public void closed() {
-        // Do not lose the last change
-        editor.finish();
-    }
-
-    /**
-     * Only darken the area of the menu, so the painting stays visible
-     */
-    @Override
-    public int panelWidth() {
-        return StyleMenu.PANEL;
-    }
-
-    /**
      * Draw the title and the number of images
      */
     @Override
     public void draw(Canvas canvas, int mouseX, int mouseY) {
-        canvas.text(title(), StyleMenu.MARGIN, 7, Text.WHITE);
+        super.draw(canvas, mouseX, mouseY);
         canvas.centeredText(Text.literal(editor.slides().size() + " / " + Slideshow.MAX_SLIDES), StyleMenu.PANEL - 30, 7, Text.GRAY);
     }
 }

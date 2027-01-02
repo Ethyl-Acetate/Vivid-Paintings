@@ -13,14 +13,15 @@ import com.vividpaintings.image.Pyramid;
 import com.vividpaintings.network.Packets;
 import com.vividpaintings.network.Protocol;
 import com.vividpaintings.painting.Artwork;
+import com.vividpaintings.painting.BannedImage;
 import com.vividpaintings.painting.GalleryEntry;
+import com.vividpaintings.painting.Quota;
 
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -92,7 +93,7 @@ public final class UploadManager {
         }
 
         /**
-         * Check the complete file, the pixels are never decoded on the server, so big images can not slow it down
+         * Check the complete file, the pixels are not decoded for this, so big images can not slow it down
          * @return what is known about the image
          * @throws IOException if it is not the announced file, or if it contains anything else than an image
          */
@@ -219,16 +220,25 @@ public final class UploadManager {
         // 3. Is there enough space?
         if (gallery.isLocked()) return "gallery_damaged";
         long size = (long) start.fileSize() + start.previewSize();
-        if (gallery.countOf(user.id()) >= config.maxImagesPerPlayer) return "too_many";
-        if (gallery.sizeOf(user.id()) + size > config.maxMegabytesPerPlayer * MEGABYTE) return "quota";
+        Quota quota = QuotaLimit.quotaOf(gallery, user);
+        if (!quota.allowsImage()) return "too_many";
+        if (!quota.allowsSize(size)) return "quota";
         if (known) return null;
 
+        return hasSpace(size) ? null : "server_full";
+    }
+
+    /**
+     * Check whether the server has enough space for more files
+     * @param size Their size in bytes
+     */
+    boolean hasSpace(long size) {
         // Uploads in progress will need their space too
         long reserved = 0;
         for (Upload upload : uploads.values()) {
             reserved += upload.total();
         }
-        return gallery.totalSize() + reserved + size > config.maxMegabytesTotal * MEGABYTE ? "server_full" : null;
+        return gallery.totalSize() + reserved + size <= Config.server().maxMegabytesTotal * MEGABYTE;
     }
 
     /**
@@ -369,30 +379,47 @@ public final class UploadManager {
     }
 
     /**
-     * A helper function to add a finished upload to the gallery
+     * A helper function to continue with an upload whose files are complete
      */
     private void finish(Upload upload) {
+        if (isStopped(upload)) return;
+
+        // This can take a moment, as the server has to decode the image. Usually there is nothing to compare it with
+        owner.moderation().findSimilar(upload.start.artwork().hash(), similar -> publish(upload, similar));
+    }
+
+    /**
+     * Helper to check whether an upload can not be finished anymore
+     */
+    private boolean isStopped(Upload upload) {
         // The player might have left or started another upload in the meantime
-        if (upload.cancelled) return;
+        if (upload.cancelled) return true;
         // A moderator could have banned it while it was arriving
-        if (owner.moderation().isBanned(upload.start.artwork())) {
-            abort(upload, "banned");
-            return;
-        }
+        if (!owner.moderation().isBanned(upload.start.artwork())) return false;
+        abort(upload, "banned");
+        return true;
+    }
+
+    /**
+     * A helper function to add a finished upload to the gallery
+     * @param similar A banned image that looks nearly the same, null if there is none
+     */
+    private void publish(Upload upload, BannedImage similar) {
+        if (isStopped(upload)) return;
 
         User user = upload.user;
         Packets.UploadStart start = upload.start;
         uploads.remove(user.id());
-        // Moderators would only have to approve their own pictures
-        boolean pending = Config.server().reviewUploads && !Moderation.isModerator(user);
+        // Moderators would only have to approve their own pictures. But if it looks like a banned image, they should know about it
+        boolean pending = similar != null || Config.server().reviewUploads && !Moderation.isModerator(user);
         GalleryEntry entry = new GalleryEntry(UUID.randomUUID(), start.artwork(), start.name().isEmpty() ? "?" : start.name(),
                 user.id(), Names.clean(user.name(), Names.MAX_PLAYER), start.hidden(), pending, start.width(), start.height(),
-                Collections.emptyList(), System.currentTimeMillis(), start.fileSize(), start.previewSize());
+                start.tags(), System.currentTimeMillis(), start.fileSize(), start.previewSize(), similar == null ? "" : similar.hash());
         gallery.put(entry);
-        user.send(Protocol.encode(new Packets.UploadResult(start.id(), Optional.of(entry), "")));
+        user.send(Protocol.encode(new Packets.UploadResult(start.id(), Optional.of(PaintingServer.visibleTo(user, entry)), "")));
         Operator.of(user).log("uploaded", entry);
         if (pending) {
-            owner.moderation().addedPending(user);
+            owner.moderation().addedPending(user, similar);
         }
     }
 

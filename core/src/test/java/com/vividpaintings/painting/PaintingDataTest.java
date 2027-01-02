@@ -24,7 +24,7 @@ class PaintingDataTest {
     private static final PaintingStyle STYLE = PaintingStyle.DEFAULT.withSize(3, 2).withOffset(5, -3).withGlow(PaintingStyle.Glow.IMAGE);
 
     private static final PaintingData PLACED = PaintingData.DEFAULT.withUpgrade(PaintingData.Upgrade.GLOWING)
-            .withPicture(new GalleryEntry(new UUID(7, 8), IMAGE, "name", new UUID(5, 6), "Carol", false, false, 1, 1, Collections.emptyList(), 0, 1, 0))
+            .withPicture(new GalleryEntry(new UUID(7, 8), IMAGE, "name", new UUID(5, 6), "Carol", false, false, 1, 1, Collections.emptyList(), 0, 1, 0, ""))
             .withStyle(STYLE).withOwner(new UUID(1, 2), "Alice\n");
 
     /**
@@ -86,6 +86,52 @@ class PaintingDataTest {
         assertEquals("Alice", PLACED.ownerName());
     }
 
+    /**
+     * Only the look is copied, and it has to fit to the own image
+     */
+    @Test
+    void looksCanBeCopiedAlone() {
+        PaintingStyle look = STYLE.withSize(6, 4).withRotation(2).withBackground("minecraft:stone").withColoring(Coloring.DEFAULT.withTint(0xFF0000));
+        PaintingData source = PLACED.withStyle(look).withLocked(true);
+        PaintingData target = PaintingData.DEFAULT.withStyle(PaintingStyle.DEFAULT.withOffset(1, 2)).withOwner(new UUID(3, 4), "Bob");
+
+        // 1. An image with the same shape gets the same size
+        Artwork larger = new Artwork(Hash.of(new byte[2]), "", 600, 400, false);
+        PaintingData copy = target.withArtwork(larger).withStyleOf(source);
+        assertEquals(larger, copy.artwork());
+        assertEquals(look.withOffset(1, 2).withGlow(PaintingStyle.Glow.OFF), copy.style());
+        assertEquals("Bob", copy.ownerName());
+        assertFalse(copy.locked());
+
+        // 2. Otherwise only the longer side is the same
+        Artwork high = new Artwork(Hash.of(new byte[3]), "", 100, 300, false);
+        copy = target.withArtwork(high).withStyleOf(source);
+        assertEquals(2, copy.style().width());
+        assertEquals(6, copy.style().height());
+        assertEquals(look.coloring(), copy.style().coloring());
+
+        // 3. The shape does not matter for other alignments and for blank paintings
+        PaintingData stretched = source.withStyle(look.withAlignment(PaintingStyle.Alignment.STRETCH));
+        assertEquals(6, target.withArtwork(high).withStyleOf(stretched).style().width());
+        assertEquals(4, target.withStyleOf(source).style().height());
+    }
+
+    /**
+     * A lock belongs to the painting on the wall, items and copies do not have it
+     */
+    @Test
+    void locksStayOnTheWall() {
+        PaintingData locked = PLACED.withLocked(true);
+        assertFalse(PLACED.locked());
+        assertTrue(locked.withStyle(PaintingStyle.DEFAULT).locked());
+        assertTrue(locked.withUpgrade(PaintingData.Upgrade.STURDY).withOwner(new UUID(3, 4), "Bob").locked());
+        assertTrue(locked.withContentOf(PaintingData.DEFAULT).locked());
+        assertFalse(PaintingData.DEFAULT.withContentOf(locked).locked());
+        assertFalse(locked.asItem(true).locked());
+        assertFalse(locked.asItem(false).locked());
+        assertEquals(PLACED.asItem(true), locked.asItem(true));
+    }
+
     @Test
     void upgradesCanBeCombined() {
         PaintingData data = PaintingData.DEFAULT;
@@ -105,9 +151,12 @@ class PaintingDataTest {
         for (int i = 0; i < Wand.Mode.values().length; i++) {
             modes.add(wand.mode());
             // Blocks are only chosen where they are needed
-            assertEquals(wand.mode() == Wand.Mode.FRAME || wand.mode() == Wand.Mode.BACKGROUND, wand.withBlock("minecraft:stone") != wand);
-            wand = wand.withNextMode();
+            assertEquals(wand.mode().needsBlock(), wand.withBlock("minecraft:stone") != wand);
+            // And back again
+            assertEquals(wand.mode(), wand.mode().next(1).next(-1));
+            wand = wand.withMode(wand.mode().next(1));
         }
+        assertEquals(10, modes.size());
         assertEquals(Wand.Mode.values().length, modes.size());
         assertEquals(Wand.DEFAULT, wand);
 
@@ -120,7 +169,7 @@ class PaintingDataTest {
         // 3. Everything is saved
         Wand full = copied;
         while (full.mode() != Wand.Mode.BACKGROUND) {
-            full = full.withNextMode().withBlock("mod:some_block");
+            full = full.withMode(full.mode().next(1)).withBlock("mod:some_block");
         }
         assertEquals("mod:some_block", full.frame());
         assertEquals("mod:some_block", full.background());

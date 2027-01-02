@@ -11,22 +11,32 @@ import com.vividpaintings.client.gui.ReportMenu;
 import com.vividpaintings.client.gui.ReviewMenu;
 import com.vividpaintings.client.gui.StyleEditor;
 import com.vividpaintings.client.gui.StyleMenu;
+import com.vividpaintings.client.gui.TagEditMenu;
+import com.vividpaintings.client.gui.WandMenu;
 import com.vividpaintings.client.tile.ClientImages;
 import com.vividpaintings.network.Packet;
 import com.vividpaintings.network.Packets;
 import com.vividpaintings.network.Protocol;
+import com.vividpaintings.painting.Wand;
 import org.joml.Vector3d;
 
 import java.io.IOException;
+import java.util.function.Consumer;
 
 public final class PaintingClient {
     private static ClientPlatform platform;
 
-    // The painting that the player moves with a wand, null if there is none
+    // The painting that the player moves or scales with a wand, null if there is none
     private static PaintingDrag drag;
+
+    // Decides which mode the wand in the hand of the player has
+    private static final WandSwitch WAND_SWITCH = new WandSwitch();
 
     // The settings of the server, null if they were never requested
     private static Packets.ServerConfig serverConfig;
+
+    // How far the server moves a painting to find enough space, in blocks
+    private static int maxAvoidBlocks = new Config.Server().maxAvoidBlocks;
 
     private PaintingClient() {
     }
@@ -76,6 +86,12 @@ public final class PaintingClient {
             Uploader.onResult(p);
         } else if (packet instanceof Packets.GalleryPage p && platform.menu() instanceof GalleryMenu menu) {
             menu.show(p);
+        } else if (packet instanceof Packets.TagsEdited p && platform.menu() instanceof TagEditMenu menu) {
+            menu.show(p);
+        } else if (packet instanceof Packets.Rules p) {
+            maxAvoidBlocks = p.maxAvoidBlocks();
+        } else if (packet instanceof Packets.WandModeSet p) {
+            WAND_SWITCH.answered(p.id());
         } else if (packet instanceof Packets.ReportResult p && platform.menu() instanceof ReportMenu menu) {
             menu.show(p);
         } else if (packet instanceof Packets.ReviewPage p && platform.menu() instanceof ReviewMenu menu) {
@@ -120,6 +136,13 @@ public final class PaintingClient {
     }
 
     /**
+     * Get how far the server moves a painting to find enough space, in blocks
+     */
+    public static int maxAvoidBlocks() {
+        return maxAvoidBlocks;
+    }
+
+    /**
      * Get the value of a setting of the server
      * @return the value, or the default if the server did not tell us a valid one
      */
@@ -151,12 +174,25 @@ public final class PaintingClient {
     }
 
     /**
-     * Grab a painting to move it, the place the player looks at stays below the crosshair
-     * @param eye  Position of the eyes
-     * @param look The direction the player looks to
+     * Open the menu with everything a wand can do
+     * @param choose Changes the mode of the wand in the hand of the player
      */
-    public static void startDrag(ClientPainting painting, Vector3d eye, Vector3d look) {
-        drag = new PaintingDrag(painting, eye, look);
+    public static void openWandMenu(Wand.Mode current, Consumer<Wand.Mode> choose) {
+        platform.open(new WandMenu(current, choose));
+    }
+
+    public static WandSwitch wandSwitch() {
+        return WAND_SWITCH;
+    }
+
+    /**
+     * Grab a painting to move it, the place the player looks at stays below the crosshair
+     * @param eye    Position of the eyes
+     * @param look   The direction the player looks to
+     * @param scales Whether to only move the closest edges, which changes the size
+     */
+    public static void startDrag(ClientPainting painting, Vector3d eye, Vector3d look, boolean scales) {
+        drag = new PaintingDrag(painting, eye, look, scales);
     }
 
     /**
@@ -186,7 +222,9 @@ public final class PaintingClient {
             UploadBatch.reset();
             Uploader.reset();
             drag = null;
+            WAND_SWITCH.forget();
             serverConfig = null;
+            maxAvoidBlocks = new Config.Server().maxAvoidBlocks;
             GalleryMenu.reset();
             ClientImages.get().clear();
         });

@@ -8,6 +8,8 @@ import com.vividpaintings.network.Packets;
 import com.vividpaintings.network.Protocol;
 import com.vividpaintings.painting.Artwork;
 import com.vividpaintings.painting.BannedImage;
+import com.vividpaintings.painting.Coloring;
+import com.vividpaintings.painting.CropWindow;
 import com.vividpaintings.painting.GalleryEntry;
 import com.vividpaintings.painting.GallerySearch;
 import com.vividpaintings.painting.GridPos;
@@ -15,9 +17,11 @@ import com.vividpaintings.painting.ImageReport;
 import com.vividpaintings.painting.PaintingData;
 import com.vividpaintings.painting.PaintingState;
 import com.vividpaintings.painting.PaintingStyle;
+import com.vividpaintings.painting.Quota;
 import com.vividpaintings.painting.Side;
 import com.vividpaintings.painting.Slide;
 import com.vividpaintings.painting.Slideshow;
+import com.vividpaintings.painting.Wand;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -41,19 +45,20 @@ class DataTest {
     private static final GridPos BLOCK = new GridPos(-30_000_000, 319, 7);
 
     private static final PaintingStyle STYLE = new PaintingStyle(7, 3, PaintingStyle.Alignment.CROP, 3, PaintingStyle.Mirroring.VERTICAL, -50, 5,
-            "minecraft:gold_block", "minecraft:stone", PaintingStyle.Glow.LIGHT, true, true, PaintingStyle.Filter.SMOOTH);
+            "minecraft:gold_block", "minecraft:stone", PaintingStyle.Glow.LIGHT, true, true, PaintingStyle.Filter.SMOOTH,
+            new CropWindow(2500, 7500, 340), new Coloring(70, 0x12AB00, 45));
 
     // Uses as many different values as possible
-    private static final PaintingState STATE = new PaintingState(new PaintingData(ARTWORK, new UUID(5, 6), "Alex", STYLE,
-            EnumSet.allOf(PaintingData.Upgrade.class), new Slideshow(List.of(new Slide(new Artwork(Hash.of(new byte[3]), "", 30, 40, false), new UUID(7, 8), "Ari"),
-            new Slide(ARTWORK, new UUID(5, 6), "Alex")), Slideshow.Mode.PULSE, 7), new UUID(1, 2), "Steve"), Side.DOWN, Side.EAST);
+    private static final PaintingState STATE = new PaintingState(new PaintingData(ARTWORK, new UUID(5, 6), "Alex", "海 \"2\"", STYLE,
+            EnumSet.allOf(PaintingData.Upgrade.class), new Slideshow(List.of(new Slide(new Artwork(Hash.of(new byte[3]), "", 30, 40, false), new UUID(7, 8), "Ari", "tree"),
+            new Slide(ARTWORK, new UUID(5, 6), "Alex", "")), Slideshow.Mode.PULSE, 7, false, true), new UUID(1, 2), "Steve", true), Side.DOWN, Side.EAST);
 
     private static final GalleryEntry ENTRY = new GalleryEntry(new UUID(3, 4), ARTWORK, "日落 \"1\"", new UUID(5, 6), "Alex", true, true, 4, 3,
-            List.of("landscape", "风景"), 1234567890123L, 5_000_000, 6000);
+            List.of("landscape", "风景"), 1234567890123L, 5_000_000, 6000, Hash.of(new byte[4]));
 
     private static final ImageReport REPORT = new ImageReport(new UUID(7, 8), "Steve", "not \"nice\"", 1234567890123L);
 
-    private static final BannedImage BANNED = new BannedImage(ARTWORK.hash(), "日落", new UUID(5, 6), "Alex", "Server", 1234567890123L);
+    private static final BannedImage BANNED = new BannedImage(ARTWORK.hash(), "日落", new UUID(5, 6), "Alex", "Server", 1234567890123L, "0123456789abcdef");
 
     private static final List<Packets.Setting> SETTINGS = List.of(new Packets.Setting("maxImageSide", "512"), new Packets.Setting("reviewUploads", "true"));
 
@@ -113,15 +118,15 @@ class DataTest {
         // A save from an earlier version
         Tree old = new Tree();
         GalleryEntry.SCHEMA.save(ENTRY).values().forEach((name, value) -> {
-            if (!name.equals("Tags") && !name.equals("Pending")) {
+            if (!name.equals("Tags") && !name.equals("Pending") && !name.equals("Similar")) {
                 old.put(name, value);
             }
         });
-        assertEquals(ENTRY.withInfo("", 4, 3, List.of()).withPending(false), GalleryEntry.SCHEMA.load(old));
+        assertEquals(ENTRY.withInfo("", 4, 3, List.of()).withPending(false).withSimilar(""), GalleryEntry.SCHEMA.load(old));
     }
 
     private static List<Packet> packetsToServer() {
-        return List.of(new Packets.UploadStart(5, ARTWORK, "name", true, 3, 2, 100000, 500), new Packets.UploadCancel(),
+        return List.of(new Packets.UploadStart(5, ARTWORK, "name", true, 3, 2, ENTRY.tags(), 100000, 500), new Packets.UploadCancel(),
                 new Packets.FileRequest(ARTWORK.hash(), true), new Packets.DownloadAck(7), new Packets.GalleryRequest(SEARCH, 3),
                 new Packets.GalleryEdit(new UUID(1, -1), Packets.GalleryEdit.Action.DELETE),
                 new Packets.GalleryUpdate(new UUID(1, -1), "new name", 16, 1, ENTRY.tags()), new Packets.Favorite(new UUID(1, -1), true),
@@ -130,7 +135,9 @@ class DataTest {
                 new Packets.Report(Optional.empty(), 5, ARTWORK.hash(), "原因"), new Packets.ReviewRequest(Packets.ReviewPage.Tab.REPORTED, 4),
                 new Packets.Unban(ARTWORK.hash()), new Packets.ConfigRequest(), new Packets.ConfigChange(SETTINGS),
                 new Packets.EditSlides(9, 5, List.of(new Packets.SlideChoice(ARTWORK.hash(), Optional.empty()),
-                        new Packets.SlideChoice(ARTWORK.preview(), Optional.of(new UUID(8, 9)))), Slideshow.Mode.SIGNAL, 72000));
+                        new Packets.SlideChoice(ARTWORK.preview(), Optional.of(new UUID(8, 9)))), new Slideshow(Collections.emptyList(), Slideshow.Mode.SIGNAL, 72000, false, true)),
+                new Packets.EditTags(Collections.nCopies(Packets.EditTags.MAX_ENTRIES, new UUID(-1, -1)), ENTRY.tags(), List.of("old")),
+                new Packets.LockPainting(5), new Packets.MenuRequest(6), new Packets.WandMode(3, Wand.Mode.SCALE));
     }
 
     private static List<Packet> packetsToClient() {
@@ -138,13 +145,14 @@ class DataTest {
                 new Packets.UploadResult(5, Optional.empty(), "quota"), new Packets.FileGone(ARTWORK.preview()),
                 new Packets.PaintingEdited(7, BLOCK, PaintingData.DEFAULT.withArtwork(ARTWORK).withStyle(STYLE)),
                 new Packets.PaintingEdited(8, BLOCK, PaintingData.DEFAULT.withUpgrade(PaintingData.Upgrade.SLIDESHOW)
-                        .withSlides(Collections.nCopies(Slideshow.MAX_SLIDES, Slide.of(ENTRY)), Slideshow.Mode.PULSE, 20)),
+                        .withSlides(Collections.nCopies(Slideshow.MAX_SLIDES, Slide.of(ENTRY)), Slideshow.of(Slideshow.Mode.STILL, 20))),
                 new Packets.GalleryPage(List.of(ENTRY, ENTRY), List.of(ENTRY.id()), ENTRY.tags(), 1, 2, true, false, true, 7,
-                        new ImageLimits(8192, 50_000_000, 1 << 26)),
+                        new ImageLimits(8192, 50_000_000, 1 << 26), new Quota(3, 5_000_000_000L, 200, 8192)),
                 new Packets.OpenMenu(-7), new Packets.FileAvailable(ARTWORK.hash()), new Packets.ReportResult("no_reason"),
-                new Packets.ReviewPage(Packets.ReviewPage.Tab.PENDING, 1, 3, 3, 4, true, Optional.of(ENTRY), List.of(REPORT, REPORT), List.of()),
-                new Packets.ReviewPage(Packets.ReviewPage.Tab.BANNED, 0, 1, 0, 0, false, Optional.empty(), List.of(), List.of(BANNED)),
-                new Packets.OpenReview(), new Packets.ServerConfig(true, SETTINGS), new Packets.ServerConfig(false, List.of()));
+                new Packets.ReviewPage(Packets.ReviewPage.Tab.PENDING, 1, 3, 3, 4, true, Optional.of(ENTRY), Optional.of(BANNED), List.of(REPORT, REPORT), List.of()),
+                new Packets.ReviewPage(Packets.ReviewPage.Tab.BANNED, 0, 1, 0, 0, false, Optional.empty(), Optional.empty(), List.of(), List.of(BANNED)),
+                new Packets.OpenReview(), new Packets.ServerConfig(true, SETTINGS), new Packets.ServerConfig(false, List.of()),
+                new Packets.TagsEdited(7, List.of("日落", "full")), new Packets.Rules(2), new Packets.WandModeSet(4));
     }
 
     @Test

@@ -1,6 +1,7 @@
 // `MenuHost.java`: Creates the widgets of a menu, each Minecraft version uses its own vanilla widgets
 package com.vividpaintings.client.gui;
 
+import java.nio.file.Path;
 import java.util.List;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
@@ -64,7 +65,8 @@ public interface MenuHost {
     /**
      * Open the file dialog of the operating system
      * @param patterns The files to show, such as `*.png`
+     * @param folder   The folder that is opened first, null if the operating system decides
      * @param onChosen Called on the main thread with the paths of one or more files, but not if nothing was selected
      */
-    void chooseFiles(Text title, String[] patterns, Consumer<List<String>> onChosen);
+    void chooseFiles(Text title, String[] patterns, Path folder, Consumer<List<String>> onChosen);
 }

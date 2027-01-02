@@ -107,7 +107,7 @@ class UploadBatchTest {
     private UploadBatch upload(List<ImageSource> sources, Compression compression) {
         UploadBatch batch = new UploadBatch();
         batch.add(sources);
-        batch.start(limits, compression, false);
+        batch.start(limits, compression, false, Collections.emptyList());
         client.waitFor(() -> !batch.isRunning());
         return batch;
     }
@@ -154,7 +154,7 @@ class UploadBatchTest {
     void uploadCanBeCancelled() throws Exception {
         UploadBatch batch = new UploadBatch();
         batch.add(photos(20));
-        batch.start(limits, Compression.NONE, true);
+        batch.start(limits, Compression.NONE, true, Collections.emptyList());
         client.waitFor(() -> batch.count(UploadBatch.State.DONE) == 5);
         batch.cancel();
         client.waitFor(() -> !batch.isRunning());
@@ -177,7 +177,7 @@ class UploadBatchTest {
         // 3. Leaving the world stops it as well
         UploadBatch second = new UploadBatch();
         second.add(photos(20));
-        second.start(limits, Compression.NONE, false);
+        second.start(limits, Compression.NONE, false, Collections.emptyList());
         PaintingClient.disconnected();
         for (int i = 0; i < 100; i++) {
             client.work();
@@ -195,7 +195,7 @@ class UploadBatchTest {
         UploadBatch batch = new UploadBatch();
         batch.add(photos(3));
         client.delayResults(true);
-        batch.start(limits, Compression.NONE, false);
+        batch.start(limits, Compression.NONE, false, Collections.emptyList());
         client.waitFor(() -> gallery().size() == 1);
         batch.cancel();
         client.work();

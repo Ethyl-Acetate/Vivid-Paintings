@@ -7,10 +7,12 @@ import com.vividpaintings.client.PaintingClient;
 import com.vividpaintings.network.Packets;
 import com.vividpaintings.painting.GalleryEntry;
 import com.vividpaintings.painting.GallerySearch;
+import com.vividpaintings.painting.Quota;
 import com.vividpaintings.painting.Slideshow;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -36,12 +38,20 @@ public class GalleryMenu extends Menu {
     // The color of the star on a favorite
     private static final int STAR_COLOR = 0xFFFFD040;
 
+    // Width of the area in the upper right corner that shows how much the player has uploaded
+    private static final int QUOTA_WIDTH = 160;
+
+    // When to warn the player that there is not much space left
+    private static final double QUOTA_WARNING = 0.9;
+
     // Kept until the player leaves the world, so the menu opens where it was left
     private static GallerySearch search = GallerySearch.DEFAULT;
     private static int page;
 
     private Packets.GalleryPage content;
     private final Set<UUID> favorites = new HashSet<>(); // Only the ones on this page
+    private final Set<UUID> selected = new LinkedHashSet<>(); // The pictures that are going to get other tags, also those on other pages
+    private boolean selecting; // Whether a click selects a picture instead of using it
     private int searchTimer;
     private int cellWidth;
     private int cellHeight;
@@ -108,6 +118,15 @@ public class GalleryMenu extends Menu {
         }
         host.button(width / 2 - 60, y - 24, 20, Text.literal("<"), () -> turn(-1)).setEnabled(loaded && content.page() > 0);
         host.button(width / 2 + 40, y - 24, 20, Text.literal(">"), () -> turn(1)).setEnabled(loaded && content.page() < content.pages() - 1);
+        if (selecting) {
+            buildSelection(y, quarter);
+            return;
+        }
+        // While choosing pictures for a slideshow a click already has another meaning
+        host.button(gridX + 3 * (quarter + GAP), y - 24, quarter, Text.of("select"), () -> {
+            selecting = true;
+            host.rebuild();
+        }).setHint(Text.of("select_hint")).setEnabled(loaded && slides == null);
         host.button(gridX, y, quarter, Text.of("upload"), () -> open(new UploadMenu(painting, content.limits())))
                 .setEnabled(loaded && content.canUpload());
         if (slides != null) {
@@ -120,6 +139,39 @@ public class GalleryMenu extends Menu {
 
         if (!loaded) {
             request();
+        }
+    }
+
+    /**
+     * A helper function to add the buttons for the selected pictures
+     */
+    private void buildSelection(int y, int quarter) {
+        host.button(gridX, y, quarter, Text.of("edit_tags_selected", selected.size()),
+                () -> open(new TagEditMenu(this, painting, new ArrayList<>(selected)))).setEnabled(!selected.isEmpty());
+        host.button(gridX + quarter + GAP, y, quarter, Text.of("select_page"), () -> {
+            content.entries().stream().filter(this::canChange).map(GalleryEntry::id).forEach(this::select);
+            host.rebuild();
+        }).setHint(Text.of("select_page_hint")).setEnabled(content != null);
+        host.button(gridX + 3 * (quarter + GAP), y, quarter, Text.of("cancel"), () -> {
+            selecting = false;
+            selected.clear();
+            host.rebuild();
+        });
+    }
+
+    /**
+     * Check whether the player can change the tags of a picture
+     */
+    private boolean canChange(GalleryEntry entry) {
+        return content.moderator() || entry.owner().equals(PaintingClient.platform().playerId());
+    }
+
+    /**
+     * Helper to select a picture, unless there are already too many for a single packet
+     */
+    private void select(UUID entry) {
+        if (selected.size() < Packets.EditTags.MAX_ENTRIES) {
+            selected.add(entry);
         }
     }
 
@@ -238,6 +290,13 @@ public class GalleryMenu extends Menu {
         if (index < 0) return false;
 
         GalleryEntry entry = content.entries().get(index);
+        if (selecting) {
+            if (canChange(entry) && !selected.remove(entry.id())) {
+                select(entry.id());
+            }
+            host.rebuild();
+            return true;
+        }
         if (primary && isStar(index, mouseX, mouseY)) {
             // The picture stays where it is until the next search, so a wrong click can be undone
             boolean favorite = !favorites.remove(entry.id());
@@ -255,7 +314,9 @@ public class GalleryMenu extends Menu {
 
     @Override
     public void draw(Canvas canvas, int mouseX, int mouseY) {
-        canvas.centeredText(slides == null ? title() : Text.of("choose_slides", slides.slides().size(), Slideshow.MAX_SLIDES), width / 2, 7, Text.WHITE);
+        int gridWidth = Math.min(width - 40, 480);
+        Text title = slides != null ? Text.of("choose_slides", slides.slides().size(), Slideshow.MAX_SLIDES) : selecting ? Text.of("select_title") : title();
+        canvas.shortText(title, gridX, 7, gridWidth - QUOTA_WIDTH - GAP, Text.WHITE);
         if (content == null) {
             canvas.centeredText(Text.of("loading"), width / 2, height / 2, Text.GRAY);
             return;
@@ -267,8 +328,11 @@ public class GalleryMenu extends Menu {
             GalleryEntry entry = content.entries().get(i);
             int x = cellX(i);
             int y = cellY(i);
-            canvas.fill(x, y, x + cellWidth, y + cellHeight, i == hovered ? 0x80FFFFFF : 0x60000000);
+            canvas.fill(x, y, x + cellWidth, y + cellHeight, selected.contains(entry.id()) ? Text.GREEN : i == hovered ? 0x80FFFFFF : 0x60000000);
             ImageView.drawEntry(canvas, entry, x + 2, y + 2, cellWidth - 4, cellHeight - 4);
+            if (selecting && !canChange(entry)) {
+                canvas.fill(x, y, x + cellWidth, y + cellHeight, 0xA0101010);
+            }
             if (entry.pending()) {
                 canvas.fill(x, y + cellHeight - 11, x + cellWidth, y + cellHeight, 0xC0000000);
                 canvas.shortText(Text.of("pending"), x + 3, y + cellHeight - 9, cellWidth - 6, Text.YELLOW);
@@ -283,7 +347,7 @@ public class GalleryMenu extends Menu {
 
             // All favorites have a star, others only while the mouse is over them
             boolean favorite = favorites.contains(entry.id());
-            if (favorite || i == hovered) {
+            if (favorite || i == hovered && !selecting) {
                 canvas.fill(x + cellWidth - STAR, y, x + cellWidth, y + STAR, 0xA0000000);
                 boolean bright = favorite || isStar(i, mouseX, mouseY);
                 canvas.centeredText(Text.literal(favorite ? "\u2605" : "\u2606"), x + cellWidth - STAR / 2, y + 2, bright ? STAR_COLOR : Text.GRAY);
@@ -295,13 +359,30 @@ public class GalleryMenu extends Menu {
             canvas.centeredText(Text.of(filtered ? "nothing_found" : "empty." + tab), width / 2, height / 2, Text.GRAY);
         }
 
-        // 2. The page number
+        // 2. The page number, and how much space is left
         canvas.centeredText(Text.literal((content.page() + 1) + " / " + content.pages()), width / 2, height - 44, Text.WHITE);
+
+        int quotaX = gridX + gridWidth - QUOTA_WIDTH;
+        Quota quota = content.quota();
+        canvas.rightText(Text.of("quota", quota.images(), quota.maxImages(), quota.megabytes(), quota.maxMegabytes()), gridX + gridWidth, 7,
+                quotaColor(quota));
+        if (mouseX >= quotaX && mouseX < gridX + gridWidth && mouseY >= 4 && mouseY < 18) {
+            canvas.tooltip(List.of(Text.of("quota_hint").colored(Text.GRAY)), mouseX, mouseY + 12);
+        }
 
         // 3. Details of the picture below the mouse
         if (hovered >= 0) {
-            canvas.tooltip(describe(content.entries().get(hovered), isStar(hovered, mouseX, mouseY)), mouseX, mouseY);
+            canvas.tooltip(describe(content.entries().get(hovered), !selecting && isStar(hovered, mouseX, mouseY)), mouseX, mouseY);
         }
+    }
+
+    /**
+     * Helper to choose a color that warns the player if there is only little space left
+     */
+    private static int quotaColor(Quota quota) {
+        double images = quota.maxImages() == 0 ? 1 : (double) quota.images() / quota.maxImages();
+        double used = Math.max(images, quota.maxMegabytes() == 0 ? 1 : quota.megabytes() / quota.maxMegabytes());
+        return used >= 1 ? Text.RED : used >= QUOTA_WARNING ? Text.YELLOW : Text.GRAY;
     }
 
     /**
@@ -313,13 +394,17 @@ public class GalleryMenu extends Menu {
 
         List<Text> lines = new ArrayList<>();
         lines.add(Text.literal(entry.name()));
-        lines.add(Text.of("owner", entry.ownerName()).colored(Text.GRAY));
+        lines.add(Text.of("owner", Text.uploaderOf(entry)).colored(Text.GRAY));
         lines.add(Text.of("pixels", entry.artwork().width(), entry.artwork().height()).colored(Text.GRAY));
         if (entry.pending()) {
             lines.add(Text.of("pending_hint").colored(Text.YELLOW));
         }
         if (!entry.tags().isEmpty()) {
             lines.add(Text.of("tags", String.join(", ", entry.tags())).colored(Text.GRAY));
+        }
+        if (selecting) {
+            lines.add(Text.of(canChange(entry) ? "click_hint_select" : "click_hint_not_yours").colored(Text.GRAY));
+            return lines;
         }
         String hint = MuteList.get().isMuted(entry) ? "click_hint_muted" : slides != null ? "click_hint_slides" : "click_hint";
         lines.add(Text.of(hint).colored(Text.GRAY));

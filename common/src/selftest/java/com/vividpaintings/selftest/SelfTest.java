@@ -193,6 +193,9 @@ public final class SelfTest {
         } else if ("slides".equals(only)) {
             new SlideTest(this).run();
             return;
+        } else if ("controls".equals(only)) {
+            new ControlTest(this).run();
+            return;
         } else if ("moderation".equals(only)) {
             moderation.run();
             return;
@@ -331,7 +334,10 @@ public final class SelfTest {
         });
         new SlideTest(this).run();
 
-        // 10. Everything for moderators, and the settings
+        // 10. The wand, the preview before placing, colors and everything else that controls a painting
+        new ControlTest(this).run();
+
+        // 11. Everything for moderators, and the settings
         moderation.run();
     }
 
@@ -349,7 +355,7 @@ public final class SelfTest {
         UploadBatch batch = new UploadBatch();
         onClient(() -> {
             batch.add(IntStream.range(0, 50).mapToObj(i -> ImageSource.of(images.resolve("photo_%02d.jpg".formatted(i)).toString())).toList());
-            batch.start(LIMITS, Compression.NONE, false);
+            batch.start(LIMITS, Compression.NONE, false, List.of());
             return null;
         });
         waitUntil("50 uploads", () -> !batch.isRunning());
@@ -400,12 +406,7 @@ public final class SelfTest {
         closeScreen();
 
         // 4. Leave and join again, everything has to be there again
-        onClient(() -> {
-            client.level.disconnect();
-            client.disconnect(new GenericMessageScreen(Component.literal("Leaving")));
-            client.setScreen(new TitleScreen());
-            return null;
-        });
+        leave();
         long memory = onClient(() -> ClientImages.get().tiles().videoMemory());
         LOGGER.info("RESULT video memory after leaving: {}", memory);
         // Without the cache every image has to be downloaded again
@@ -414,12 +415,7 @@ public final class SelfTest {
                 Files.delete(path);
             }
         }
-        onClient(() -> {
-            client.createWorldOpenFlows().openWorld(WORLD, () -> {
-            });
-            return null;
-        });
-        waitUntil("world loaded again", () -> client.player != null && client.screen == null);
+        join();
         // Pretend to be a guest, so the limits for other players apply
         GameProfile owner = onServer(() -> {
             GameProfile previous = client.getSingleplayerServer().getSingleplayerProfile();
@@ -477,7 +473,7 @@ public final class SelfTest {
         onClient(() -> {
             // Send the packets ourselves, a local server is so fast that a normal upload would already be finished
             Artwork unknown = new Artwork("0".repeat(64), "1".repeat(64), 4000, 3000, false);
-            PaintingClient.send(new Packets.UploadStart(1, unknown, "cancelled", false, 1, 1, 3_000_000, 500_000));
+            PaintingClient.send(new Packets.UploadStart(1, unknown, "cancelled", false, 1, 1, List.of(), 3_000_000, 500_000));
             return null;
         });
         // The server ignores everything that is sent before it is ready
@@ -547,10 +543,7 @@ public final class SelfTest {
 
         // 3. Drag it with the wand, the place that was grabbed has to stay below the crosshair
         ItemStack wand = new ItemStack(Content.wandItem());
-        Wand data = Wand.DEFAULT;
-        while (data.mode() != Wand.Mode.MOVE) {
-            data = data.withNextMode();
-        }
+        Wand data = Wand.DEFAULT.withMode(Wand.Mode.MOVE);
         wand.set(Content.WAND_DATA, data);
         hold(wand);
         Vec3 start = painting.position();
@@ -597,7 +590,7 @@ public final class SelfTest {
         LOGGER.info("RESULT picked item: {}", PaintingItem.dataOf(picked).equals(painting.state().data().asItem(true)) && picked.is(Content.paintingItem()) ? "correct" : "WRONG");
 
         // 6. What the items look like
-        wand.set(Content.WAND_DATA, data.withCopied(painting.state().data().asItem(true)).withNextMode());
+        wand.set(Content.WAND_DATA, data.withCopied(painting.state().data().asItem(true)).withMode(Wand.Mode.COPY));
         onClient(() -> {
             client.setScreen(new ItemScreen(List.of(PaintingItem.stackOf(painting.state().data().withUpgrade(PaintingData.Upgrade.STURDY).asItem(true)), wand)));
             return null;
@@ -615,10 +608,10 @@ public final class SelfTest {
     /**
      * Shows some items together with their tooltips
      */
-    private static final class ItemScreen extends Screen {
+    static final class ItemScreen extends Screen {
         private final List<ItemStack> items;
 
-        private ItemScreen(List<ItemStack> items) {
+        ItemScreen(List<ItemStack> items) {
             super(Component.literal("Items"));
             this.items = items;
         }
@@ -630,8 +623,11 @@ public final class SelfTest {
         public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
             super.render(graphics, mouseX, mouseY, partialTick);
             for (int i = 0; i < items.size(); i++) {
-                graphics.renderItem(items.get(i), 20, 30 + i * 80);
-                graphics.renderTooltip(font, items.get(i), 40, 40 + i * 80);
+                // Two columns, as tooltips with an image are quite high
+                int x = 20 + i % 2 * 180;
+                int y = 20 + i / 2 * 120;
+                graphics.renderItem(items.get(i), x, y);
+                graphics.renderTooltip(font, items.get(i), x + 20, y + 10);
             }
         }
     }
@@ -639,7 +635,7 @@ public final class SelfTest {
     /**
      * Give an item to the player
      */
-    private void hold(ItemStack stack) throws Exception {
+    void hold(ItemStack stack) throws Exception {
         onServer(() -> {
             client.getSingleplayerServer().getPlayerList().getPlayers().getFirst().setItemInHand(InteractionHand.MAIN_HAND, stack.copy());
             return null;
@@ -1054,7 +1050,7 @@ public final class SelfTest {
     /**
      * Helper to take a picture, and to remove the given paintings afterwards
      */
-    private void photograph(String name, Vec3 eye, float yaw, float pitch, List<PaintingEntity> paintings) throws Exception {
+    void photograph(String name, Vec3 eye, float yaw, float pitch, List<PaintingEntity> paintings) throws Exception {
         look(eye, yaw);
         onClient(() -> {
             client.player.setXRot(pitch);
@@ -1111,9 +1107,33 @@ public final class SelfTest {
     }
 
     /**
+     * Save the world and go back to the title screen
+     */
+    void leave() throws Exception {
+        onClient(() -> {
+            client.level.disconnect();
+            client.disconnect(new GenericMessageScreen(Component.literal("Leaving")));
+            client.setScreen(new TitleScreen());
+            return null;
+        });
+    }
+
+    /**
+     * Load the world again, see `leave`
+     */
+    void join() throws Exception {
+        onClient(() -> {
+            client.createWorldOpenFlows().openWorld(WORLD, () -> {
+            });
+            return null;
+        });
+        waitUntil("world loaded again", () -> client.player != null && client.screen == null);
+    }
+
+    /**
      * Build a ceiling in front of the wall or remove it, has to be called on the server
      */
-    private void fillCeiling(String block) {
+    void fillCeiling(String block) {
         MinecraftServer server = client.getSingleplayerServer();
         server.getCommands().performPrefixedCommand(server.createCommandSourceStack(), "fill -8 " + (GROUND + 6) + " 0 8 " + (GROUND + 6) + " 8 " + block);
     }
@@ -1149,7 +1169,7 @@ public final class SelfTest {
         onClient(() -> {
             Uploader.prepare(ImageSource.of(images.resolve(file).toString()), Compression.NONE, LIMITS, prepared -> {
                 LOGGER.info("{} prepared after {} ms", file, (System.nanoTime() - start) / 1000000);
-                Uploader.upload(prepared, prepared.source().name(), false, 3, 3, new Uploader.Listener() {
+                Uploader.upload(prepared, prepared.source().name(), false, 3, 3, List.of(), new Uploader.Listener() {
                     @Override
                     public void uploaded(GalleryEntry entry) {
                         result.complete(entry);

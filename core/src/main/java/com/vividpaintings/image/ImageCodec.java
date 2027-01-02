@@ -16,6 +16,7 @@ import java.io.IOException;
 import java.util.Iterator;
 import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
+import javax.imageio.ImageReadParam;
 import javax.imageio.ImageReader;
 import javax.imageio.ImageWriteParam;
 import javax.imageio.ImageWriter;
@@ -41,8 +42,23 @@ public final class ImageCodec {
     public static PixelBuffer decode(ImageFile file) throws IOException {
         ImageInfo info = file.info();
         ImageLimits.checkMemory(info.memoryNeeded(file.data().length));
-        PixelBuffer pixels = toPixels(read(createReader(info.format()), file.data(), null));
+        PixelBuffer pixels = toPixels(read(createReader(info.format()), file.data(), null, 1));
         return rotate(pixels, info.orientation());
+    }
+
+    /**
+     * Decode only as many pixels as necessary to see what an image shows, this needs much less memory and time
+     * @param side The longer side of the result is not smaller than this, unless the image itself is smaller
+     * @throws IOException if the file is damaged or if there is not enough memory
+     */
+    public static PixelBuffer decodeCoarse(ImageFile file, int side) throws IOException {
+        ImageInfo info = file.info();
+        // All other readers leave out pixels while they decode
+        if (info.format() == ImageFormat.WEBP) {
+            ImageLimits.checkMemory(info.memoryNeeded(file.data().length));
+        }
+        int step = Math.max(1, Math.max(info.width(), info.height()) / side);
+        return rotate(toPixels(read(createReader(info.format()), file.data(), null, step)), info.orientation());
     }
 
     /**
@@ -62,14 +78,15 @@ public final class ImageCodec {
                 }
             }
         }
-        return reader == null ? null : toPixels(read(reader, file, limits));
+        return reader == null ? null : toPixels(read(reader, file, limits, 1));
     }
 
     /**
      * A helper function to let a reader decode a file
      * @param limits The allowed size, null if it was already checked
+     * @param step   Only take one of this many pixels in both directions
      */
-    private static BufferedImage read(ImageReader reader, byte[] file, ImageLimits limits) throws IOException {
+    private static BufferedImage read(ImageReader reader, byte[] file, ImageLimits limits, int step) throws IOException {
         try (ImageInputStream input = openStream(file)) {
             reader.setInput(input, true, true);
             if (limits != null) {
@@ -78,7 +95,10 @@ public final class ImageCodec {
                 limits.check(width, height);
                 ImageLimits.checkMemory((long) width * height * UNKNOWN_FORMAT_MEMORY + file.length);
             }
-            return reader.read(0);
+            if (step == 1) return reader.read(0);
+            ImageReadParam param = reader.getDefaultReadParam();
+            param.setSourceSubsampling(step, step, 0, 0);
+            return reader.read(0, param);
         } catch (RuntimeException e) {
             // The readers throw all kinds of exceptions on damaged files
             throw new IOException("The image file is damaged", e);

@@ -8,17 +8,16 @@ import com.vividpaintings.client.tile.ClientImages;
 import com.vividpaintings.image.Pyramid;
 import com.vividpaintings.painting.PaintingData;
 import com.vividpaintings.painting.Slide;
+import com.vividpaintings.painting.SlidePosition;
 import com.vividpaintings.painting.Slideshow;
 
 /**
  * Each painting in the world has its own one. Must only be used on the render thread
  */
 public final class SlidePlayer {
-    // The server corrects the time of the client every second. If the client was too fast, the time goes back by less than this many ticks
-    private static final int MAX_CORRECTION = 200;
-
     private Slide shown; // What was visible in the last frame, null if nothing was drawn yet
     private long time; // The age of the world
+    private SlidePosition position = SlidePosition.START; // What the server told us about the slideshow the last time
 
     /**
      * Get the image that has to be visible in this frame, has to be called whenever the painting is drawn
@@ -32,36 +31,37 @@ public final class SlidePlayer {
         }
 
         // 1. Find the image that should be visible now
-        int index = indexOf(painting, data);
-        Slide wanted = data.slide(index);
+        Slideshow slideshow = data.slideshow();
+        long seed = data.slideSeed();
+        long step = stepOf(painting, slideshow);
+        Slide wanted = data.slide(slideshow.indexOf(step, seed));
         if (shown == null || !data.slides().contains(shown) || !shown.equals(wanted) && isReady(wanted)) {
             shown = wanted;
         }
 
         // 2. Load what could follow
-        if (data.slideshow().mode() == Slideshow.Mode.SIGNAL) {
+        if (slideshow.mode() == Slideshow.Mode.SIGNAL) {
             // The signal can jump to any strength. Only get the files, all images together could need too much video memory
             for (int i = 0; i < data.slideCount(); i++) {
                 prepare(data.slide(i), false);
             }
         } else {
-            prepare(data.slide((index + 1) % data.slideCount()), true);
+            prepare(data.slide(slideshow.indexOf(step + 1, seed)), true);
         }
         return shown;
     }
 
     /**
-     * A helper function to find out which image belongs to this moment
+     * A helper function to find out how often the image changed until now
      */
-    private int indexOf(ClientPainting painting, PaintingData data) {
-        if (data.slideshow().mode().usesRedstone()) {
-            // An image could have been removed just now
-            return Math.max(0, Math.min(data.slideCount() - 1, painting.slide()));
-        }
-        // Do not go back to the previous image just because of a small correction
+    private long stepOf(ClientPainting painting, Slideshow slideshow) {
+        // The server corrects the time of the client every second. If the client was too fast, the time goes back a bit.
+        // Do not go back to the previous image because of this, unless the page was turned in the meantime
         long now = painting.worldTime();
-        time = now < time && time - now < MAX_CORRECTION ? time : now;
-        return data.slideshow().indexAt(time, painting.fastestSlides());
+        boolean corrected = now < time && time - now < Slideshow.MAX_DELAY && painting.slidePosition().equals(position);
+        time = corrected ? time : now;
+        position = painting.slidePosition();
+        return slideshow.stepAt(position, time, painting.fastestSlides());
     }
 
     /**

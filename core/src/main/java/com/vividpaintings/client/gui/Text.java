@@ -2,6 +2,7 @@
 package com.vividpaintings.client.gui;
 
 import com.vividpaintings.VividPaintings;
+import com.vividpaintings.painting.GalleryEntry;
 
 import java.util.List;
 
@@ -29,6 +30,13 @@ public record Text(String value, boolean translated, List<Object> arguments, int
     }
 
     /**
+     * Create a text about the painting wand
+     */
+    public static Text wand(String key, Object... arguments) {
+        return new Text(VividPaintings.MOD_ID + ".wand." + key, true, List.of(arguments), WHITE);
+    }
+
+    /**
      * Create the name or the description of a setting
      */
     static Text config(String key) {
@@ -51,6 +59,13 @@ public record Text(String value, boolean translated, List<Object> arguments, int
 
     public static Text literal(String value) {
         return new Text(value, false, List.of(), WHITE);
+    }
+
+    /**
+     * Get who uploaded a picture, this can also be the server itself
+     */
+    static Object uploaderOf(GalleryEntry entry) {
+        return entry.isPreset() ? of("server") : entry.ownerName();
     }
 
     Text colored(int newColor) {
