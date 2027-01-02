@@ -6,6 +6,7 @@ import org.joml.Vector3d;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PaintingShapeTest {
@@ -68,6 +69,20 @@ class PaintingShapeTest {
         checkLayout(transparent, 4, 2, 4, 2);
         checkLayout(transparent.withFrame(PaintingStyle.FRAMES.get(0)), 4, 4, 3.875, 1.9375);
         checkLayout(STYLE.withAlignment(PaintingStyle.Alignment.FILL).withFlat(true), 4, 2, 4, 2);
+    }
+
+    /**
+     * The back side of an image is only visible if there is nothing behind it
+     */
+    @Test
+    void backgroundHidesTheBackSide() {
+        PaintingStyle style = STYLE.withTwoSided(true);
+        for (String background : new String[]{PaintingStyle.WHITE, PaintingStyle.BLACK, PaintingStyle.CANVAS}) {
+            assertFalse(style.withBackground(background).isVisibleFromBehind());
+            assertTrue(style.withBackground(background).withFlat(true).isVisibleFromBehind());
+        }
+        assertTrue(style.withBackground(PaintingStyle.TRANSPARENT).isVisibleFromBehind());
+        assertFalse(style.withBackground(PaintingStyle.TRANSPARENT).withTwoSided(false).isVisibleFromBehind());
     }
 
     @Test

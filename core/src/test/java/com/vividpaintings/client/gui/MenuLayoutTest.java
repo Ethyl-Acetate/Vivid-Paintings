@@ -4,6 +4,7 @@ package com.vividpaintings.client.gui;
 import com.vividpaintings.client.ClientPainting;
 import com.vividpaintings.client.ImageSource;
 import com.vividpaintings.client.MuteList;
+import com.vividpaintings.client.PaintingClient;
 import com.vividpaintings.client.TestClient;
 import com.vividpaintings.client.UploadBatch;
 import com.vividpaintings.image.Hash;
@@ -13,6 +14,8 @@ import com.vividpaintings.image.PixelBuffer;
 import com.vividpaintings.network.Packets;
 import com.vividpaintings.painting.Artwork;
 import com.vividpaintings.painting.GalleryEntry;
+import com.vividpaintings.painting.PaintingData;
+import com.vividpaintings.painting.PaintingStyle;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -25,6 +28,8 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -105,6 +110,86 @@ class MenuLayoutTest {
             assertEquals(entryMenu, client.menu());
             client.close();
         }
+    }
+
+    /**
+     * Helper to create a painting that shows a picture
+     */
+    private static ClientPainting painting(Artwork artwork, PaintingStyle style, PaintingData.Upgrade... upgrades) {
+        PaintingData data = PaintingData.DEFAULT.withArtwork(artwork).withStyle(style);
+        for (PaintingData.Upgrade upgrade : upgrades) {
+            data = data.withUpgrade(upgrade);
+        }
+        return new TestClient.Painting(new TestClient.Painting(Artwork.BLANK).state().withData(data));
+    }
+
+    /**
+     * Open the menu of a painting, its upgrades are shown in the corner
+     */
+    @Test
+    void styleMenuFits(@TempDir Path directory) {
+        Artwork artwork = entry(0, Collections.emptyList()).artwork();
+        for (int[] screen : SCREENS) {
+            TestClient client = new TestClient(directory.resolve("" + screen[0]), screen[0], screen[1]);
+
+            // 1. Blank paintings need a picture first, all others start with their look
+            PaintingClient.openMenu(new TestClient.Painting(Artwork.BLANK));
+            assertInstanceOf(GalleryMenu.class, client.menu());
+            PaintingClient.openMenu(painting(artwork, PaintingStyle.DEFAULT));
+            assertInstanceOf(StyleMenu.class, client.menu());
+            check(client, screen[0], screen[1]);
+            assertTrue(client.host().draw().stream().noneMatch(text -> text.startsWith("minecraft:")));
+
+            // 2. All upgrades, the last one is next to the right edge
+            PaintingClient.openMenu(painting(artwork, PaintingStyle.DEFAULT, PaintingData.Upgrade.values()));
+            check(client, screen[0], screen[1]);
+            List<String> texts = client.host().draw();
+            assertTrue(texts.containsAll(Arrays.asList("minecraft:iron_ingot", "minecraft:glowstone_dust", "minecraft:redstone_torch")));
+            assertFalse(texts.contains("vividpaintings.gui.upgrade.slideshow"));
+            assertTrue(client.host().draw(StyleMenu.PANEL - StyleMenu.MARGIN - 9, 9).contains("vividpaintings.gui.upgrade.slideshow"));
+            assertTrue(client.host().draw(StyleMenu.PANEL - StyleMenu.MARGIN - 45, 9).contains("vividpaintings.gui.upgrade.sturdy"));
+
+            // 3. The back side can only be visible if nothing is behind the image
+            assertFalse(client.host().find("two_sided").enabled());
+            for (PaintingStyle style : new PaintingStyle[]{PaintingStyle.DEFAULT.withFlat(true), PaintingStyle.DEFAULT.withBackground(PaintingStyle.TRANSPARENT)}) {
+                PaintingClient.openMenu(painting(artwork, style));
+                assertTrue(client.host().find("two_sided").enabled());
+            }
+            client.close();
+        }
+    }
+
+    /**
+     * Choosing a picture uses the size that the uploader suggests, but the size of the same picture must not change
+     */
+    @Test
+    void sameImageKeepsItsSize(@TempDir Path directory) {
+        TestClient client = new TestClient(directory, 640, 360);
+        GalleryEntry shown = entry(0, Collections.emptyList());
+        GalleryEntry other = entry(1, Collections.emptyList());
+        PaintingStyle style = PaintingStyle.DEFAULT.withSize(6, 4);
+
+        // 1. The same image, but the player can also have chosen a new size while uploading it again
+        StyleEditor editor = new StyleEditor(painting(shown.artwork(), style));
+        editor.use(shown, false);
+        assertEquals(style, editor.style());
+        editor.use(shown, true);
+        assertEquals(style.withSize(3, 2), editor.style());
+
+        // 2. Another image, or the first one
+        editor = new StyleEditor(painting(shown.artwork(), style));
+        editor.use(other, false);
+        assertEquals(style.withSize(3, 2), editor.style());
+        editor = new StyleEditor(new TestClient.Painting(Artwork.BLANK));
+        editor.use(shown, false);
+        assertEquals(3, editor.style().width());
+
+        // 3. A size that does not depend on the image always stays
+        PaintingStyle stretched = style.withAlignment(PaintingStyle.Alignment.STRETCH);
+        editor = new StyleEditor(painting(shown.artwork(), stretched));
+        editor.use(other, false);
+        assertEquals(stretched, editor.style());
+        client.close();
     }
 
     /**

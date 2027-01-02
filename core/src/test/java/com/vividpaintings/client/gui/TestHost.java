@@ -121,8 +121,15 @@ public final class TestHost implements MenuHost, Canvas {
      * @return all texts that are visible
      */
     public List<String> draw() {
+        return draw(width / 2, height / 2);
+    }
+
+    /**
+     * Draw the menu while the mouse is at a certain place
+     */
+    public List<String> draw(int mouseX, int mouseY) {
         texts.clear();
-        platform.menu().draw(this, width / 2, height / 2);
+        platform.menu().draw(this, mouseX, mouseY);
         return texts;
     }
 
@@ -262,6 +269,14 @@ public final class TestHost implements MenuHost, Canvas {
      */
     @Override
     public void block(String id, int x, int y) {
+    }
+
+    /**
+     * Remember the ID, so the tests can check it
+     */
+    @Override
+    public void item(String id, int x, int y) {
+        texts.add(id);
     }
 
     /**

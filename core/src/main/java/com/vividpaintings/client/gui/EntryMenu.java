@@ -42,7 +42,7 @@ public class EntryMenu extends Menu {
 
         // 1. What most players need
         int y = height - 50;
-        host.button(left, y, buttonWidth, Text.of("use"), () -> use(entry));
+        host.button(left, y, buttonWidth, Text.of("use"), () -> use(entry, false));
         host.button(second, y, buttonWidth, Text.of(favorite ? "remove_favorite" : "add_favorite"), () -> {
             favorite = !favorite;
             PaintingClient.send(new Packets.Favorite(entry.id(), favorite));

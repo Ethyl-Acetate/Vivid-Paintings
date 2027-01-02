@@ -16,6 +16,7 @@ import com.vividpaintings.entity.PaintingEntity;
 import com.vividpaintings.painting.Artwork;
 import com.vividpaintings.painting.GalleryEntry;
 import com.vividpaintings.painting.GallerySearch;
+import com.vividpaintings.painting.PaintingData;
 import com.vividpaintings.painting.PaintingStyle;
 import com.vividpaintings.server.PaintingServer;
 import net.minecraft.client.Minecraft;
@@ -93,7 +94,8 @@ final class GalleryTest {
      */
     private void openGallery() throws Exception {
         test.onClient(() -> {
-            PaintingClient.openMenu(PaintingClient.platform().findPainting(painting.getId()));
+            // A right click only leads there directly if the painting is blank
+            PaintingClient.platform().open(new GalleryMenu(PaintingClient.platform().findPainting(painting.getId())));
             return null;
         });
         waitForPage();
@@ -117,6 +119,7 @@ final class GalleryTest {
      * Drop several files at once, some of them are wrong, and stop in the middle
      */
     private void uploadMany() throws Exception {
+        int before = test.onServer(() -> PaintingServer.get().gallery().countOf(client.player.getUUID()));
         // One of the files does not exist
         openGallery();
         test.press(GUI + "upload");
@@ -134,6 +137,8 @@ final class GalleryTest {
         test.screenshot("gallery_list_running");
         test.press(GUI + "cancel");
         UploadBatch batch = UploadBatch.current();
+        // The server could have finished the current image just before, so its answer is needed
+        test.waitUntil("answer to the cancellation", () -> !batch.isRunning());
         check("cancelled in the middle", batch.count(UploadBatch.State.CANCELLED) > 5 && !batch.isRunning());
         test.screenshot("gallery_list_cancelled");
 
@@ -143,6 +148,8 @@ final class GalleryTest {
         test.waitUntil("all uploads", () -> !batch.isRunning());
         SelfTest.LOGGER.info("RESULT upload of 23 photos: {} ms", (System.nanoTime() - start) / 1000000);
         check("upload of a list", batch.count(UploadBatch.State.DONE) == 23 && batch.count(UploadBatch.State.FAILED) == 1);
+        int added = test.onServer(() -> PaintingServer.get().gallery().countOf(client.player.getUUID())) - before;
+        check("no image was uploaded twice", added == 23);
 
         // 3. The menu still knows the results
         test.press(GUI + "upload");
@@ -344,8 +351,10 @@ final class GalleryTest {
         Object previous = menu(GalleryMenu.class).content();
         test.typeText("picture 1");
         test.waitUntil("search result", () -> ((GalleryMenu) PaintingClient.platform().menu()).content() != previous);
-        long muted = menu(GalleryMenu.class).content().entries().stream().filter(list::isMuted).count();
-        check("muted pictures in the gallery", muted == 3);
+        // How many there are depends on the number of uploads before this
+        List<GalleryEntry> entries = menu(GalleryMenu.class).content().entries();
+        check("muted pictures in the gallery", entries.stream().anyMatch(list::isMuted) && !entries.stream().allMatch(list::isMuted) &&
+                entries.stream().allMatch(entry -> list.isMuted(entry) == (entry.owner().equals(foreign.owner()) || entry.artwork().hash().equals(foreign.artwork().hash()))));
         test.settle();
         test.screenshot("mute_gallery");
         test.onClient(() -> {
@@ -418,6 +427,25 @@ final class GalleryTest {
             test.press(GUI + "back");
             test.press(GUI + "mute");
             test.screenshot("menu_" + language + "_mute");
+            test.closeScreen();
+
+            // The look with all upgrades, the mouse is over the last one
+            test.onServer(() -> {
+                PaintingData data = painting.state().data();
+                for (PaintingData.Upgrade upgrade : PaintingData.Upgrade.values()) {
+                    data = data.withUpgrade(upgrade);
+                }
+                painting.setState(painting.state().withData(data.withStyle(data.style().withBackground(PaintingStyle.TRANSPARENT).withTwoSided(true))));
+                return null;
+            });
+            test.pause(300);
+            test.onClient(() -> {
+                PaintingClient.openMenu(PaintingClient.platform().findPainting(painting.getId()));
+                return null;
+            });
+            test.moveMouse(170, 10);
+            test.screenshot("menu_" + language + "_style");
+            test.moveMouse(0, 0);
             test.closeScreen();
         }
     }

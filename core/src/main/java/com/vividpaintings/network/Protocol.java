@@ -9,8 +9,8 @@ import java.io.IOException;
 import java.util.List;
 
 public final class Protocol {
-    // Has to be increased together with every change of a packet
-    public static final int VERSION = 6;
+    // Has to be increased together with every change of a packet, or of the answer that the other side waits for
+    public static final int VERSION = 7;
 
     // The name of our network channel. Different versions have different channels, so they never try to understand each other
     public static final String CHANNEL = "v" + VERSION;

@@ -147,7 +147,7 @@ public class UploadMenu extends Menu {
     private void buildSingle(int left, int total) {
         int bottom = height - 26;
         if (isRunning()) {
-            host.button(left + total - 60, bottom, 60, Text.of("cancel"), this::cancel);
+            host.button(left + total - 60, bottom, 60, Text.of("cancel"), this::cancel).setEnabled(!batch.isCancelled());
             return;
         }
         int half = (total - 4) / 2;
@@ -193,7 +193,7 @@ public class UploadMenu extends Menu {
         int bottom = height - 26;
         int half = (total - 4) / 2;
         if (isRunning()) {
-            host.button(left, bottom, half, Text.of("cancel"), this::cancel);
+            host.button(left, bottom, half, Text.of("cancel"), this::cancel).setEnabled(!batch.isCancelled());
             host.button(left + half + 4, bottom, half, Text.of("continue_in_background"), this::close);
         } else if (isFinished()) {
             host.button(left, bottom, half, Text.of("retry", unfinished(batch)), batch::retry).setEnabled(unfinished(batch) > 0);
@@ -412,11 +412,18 @@ public class UploadMenu extends Menu {
             showActive();
         } else if (!batch.isRunning()) {
             UploadBatch.Item item = batch.items().get(0);
+            boolean cancelled = batch.isCancelled();
             UploadBatch.dismiss();
             batch = null;
-            // Show it right away
             if (item.state() == UploadBatch.State.DONE) {
-                use(item.result());
+                // Did the player try to cancel it?
+                if (cancelled) {
+                    // Yes, but it was too late. Then only show that it is in the gallery now, without changing the painting
+                    close();
+                } else {
+                    // No, then show it right away
+                    use(item.result(), true);
+                }
                 return;
             }
             error = item.error();

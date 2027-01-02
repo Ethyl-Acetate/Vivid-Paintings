@@ -7,6 +7,8 @@ import com.vividpaintings.painting.Obstruction;
 import com.vividpaintings.painting.PaintingData;
 import com.vividpaintings.painting.PaintingStyle;
 
+import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 import java.util.function.Function;
 
@@ -25,6 +27,10 @@ public class StyleMenu extends Menu {
     // The side length of the preview of a block
     private static final int ICON = 16;
 
+    // The upgrades are shown next to the title, each one is as wide as its icon and some space
+    private static final int UPGRADES_Y = 2;
+    private static final int UPGRADE_SPACING = ICON + 2;
+
     // Ticks between two checks whether blocks were placed in front of the painting
     private static final int CHECK_INTERVAL = 10;
 
@@ -37,7 +43,7 @@ public class StyleMenu extends Menu {
     private int checkTimer;
     private int blocksY; // Where the buttons for frame and background are
 
-    StyleMenu(StyleEditor editor) {
+    public StyleMenu(StyleEditor editor) {
         super(Text.of("style"), editor.painting());
         this.editor = editor;
     }
@@ -112,8 +118,9 @@ public class StyleMenu extends Menu {
             host.rebuild();
         }).setHint(Text.of("flat_hint"));
         y += host.checkboxHeight() + 1;
-        host.checkbox(MARGIN, y, checkboxLabel("two_sided", style.flat()), style.twoSided(), value -> apply(editor.style().withTwoSided(value)))
-                .setHint(Text.of("two_sided_hint")).setEnabled(style.flat());
+        boolean openBack = style.hasOpenBack();
+        host.checkbox(MARGIN, y, checkboxLabel("two_sided", openBack), style.twoSided(), value -> apply(editor.style().withTwoSided(value)))
+                .setHint(Text.of("two_sided_hint")).setEnabled(openBack);
 
         host.button(MARGIN, height - 24, HALF, Text.of("gallery"), super::close);
         host.button(SECOND, height - 24, HALF, Text.of("done"), this::close);
@@ -222,5 +229,43 @@ public class StyleMenu extends Menu {
         } else if (obstruction == Obstruction.PARTIAL) {
             canvas.text(Text.of("covered_by_blocks"), MARGIN, height - 36, Text.GRAY);
         }
+
+        // 3. The upgrades, this is the last step as the tooltip has to cover everything else
+        drawUpgrades(canvas, mouseX, mouseY);
+    }
+
+    /**
+     * A helper function to show the upgrades of the painting in the upper right corner
+     */
+    private void drawUpgrades(Canvas canvas, int mouseX, int mouseY) {
+        // 1. Draw them next to each other, always in the same order
+        PaintingData.Upgrade hovered = null;
+        PaintingData.Upgrade[] upgrades = Arrays.stream(PaintingData.Upgrade.values()).filter(painting.state().data()::has)
+                .toArray(PaintingData.Upgrade[]::new);
+        int x = MARGIN + INNER - upgrades.length * UPGRADE_SPACING;
+        for (PaintingData.Upgrade upgrade : upgrades) {
+            canvas.item(material(upgrade), x, UPGRADES_Y);
+            if (mouseX >= x && mouseX < x + UPGRADE_SPACING && mouseY >= UPGRADES_Y && mouseY < UPGRADES_Y + ICON) {
+                hovered = upgrade;
+            }
+            x += UPGRADE_SPACING;
+        }
+
+        // 2. Explain the one below the mouse. Tooltips start above their position, so the mouse itself is too close to the edge of the screen
+        if (hovered != null) {
+            String name = hovered.name().toLowerCase(Locale.ROOT);
+            canvas.tooltip(List.of(Text.of("upgrade." + name), Text.of("upgrade_hint." + name).colored(Text.GRAY)), mouseX, UPGRADES_Y + ICON);
+        }
+    }
+
+    /**
+     * Helper to get the item that stands for an upgrade, which is the one it is crafted with
+     */
+    private static String material(PaintingData.Upgrade upgrade) {
+        return switch (upgrade) {
+            case STURDY -> "minecraft:iron_ingot";
+            case GLOWING -> "minecraft:glowstone_dust";
+            case SLIDESHOW -> "minecraft:redstone_torch";
+        };
     }
 }

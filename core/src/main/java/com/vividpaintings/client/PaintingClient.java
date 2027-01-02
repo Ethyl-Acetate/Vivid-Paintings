@@ -4,6 +4,8 @@ package com.vividpaintings.client;
 import com.vividpaintings.VividPaintings;
 import com.vividpaintings.client.gui.GalleryMenu;
 import com.vividpaintings.client.gui.MuteMenu;
+import com.vividpaintings.client.gui.StyleEditor;
+import com.vividpaintings.client.gui.StyleMenu;
 import com.vividpaintings.client.tile.ClientImages;
 import com.vividpaintings.network.Packet;
 import com.vividpaintings.network.Packets;
@@ -75,9 +77,11 @@ public final class PaintingClient {
 
     /**
      * Open the menu of a painting
+     * <br>It starts with the look, as choosing a picture can replace the size. Blank paintings need a picture first
      */
     public static void openMenu(ClientPainting painting) {
-        platform.open(new GalleryMenu(painting));
+        boolean blank = painting.state().artwork().isBlank();
+        platform.open(blank ? new GalleryMenu(painting) : new StyleMenu(new StyleEditor(painting)));
     }
 
     /**

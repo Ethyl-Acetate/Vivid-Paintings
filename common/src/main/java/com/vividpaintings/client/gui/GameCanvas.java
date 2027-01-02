@@ -15,8 +15,11 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.renderer.GameRenderer;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.item.ItemStack;
 import org.joml.Matrix4f;
 
 import java.util.List;
@@ -82,6 +85,14 @@ public record GameCanvas(GuiGraphics graphics) implements Canvas {
         BlockLook look = BlockLook.of(id);
         int color = look.color();
         graphics.blit(x, y, 0, 16, 16, look.sprite(), (color >> 16 & 255) / 255f, (color >> 8 & 255) / 255f, (color & 255) / 255f, 1);
+    }
+
+    /**
+     * Draw an item, an ID that does not exist becomes air
+     */
+    @Override
+    public void item(String id, int x, int y) {
+        graphics.renderFakeItem(new ItemStack(BuiltInRegistries.ITEM.get(ResourceLocation.parse(id))), x, y);
     }
 
     @Override

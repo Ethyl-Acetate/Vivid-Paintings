@@ -315,7 +315,18 @@ public final class UploadManager {
     }
 
     /**
-     * Stop the upload of a player if there is one
+     * Stop the upload because the player does not want it anymore, and confirm it
+     * <br>If it is already finished, the player gets no other answer than its result. So every upload has exactly one result
+     */
+    void cancelByPlayer(User user) {
+        Upload upload = uploads.get(user.id());
+        if (upload != null) {
+            abort(upload, "cancelled");
+        }
+    }
+
+    /**
+     * Stop the upload of a player if there is one, without telling them
      */
     void cancel(UUID user) {
         Upload upload = uploads.get(user);

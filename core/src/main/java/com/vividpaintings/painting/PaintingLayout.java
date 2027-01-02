@@ -47,7 +47,7 @@ public record PaintingLayout(double width, double height, double imageWidth, dou
      * Helper to check whether the space around an image shows anything, otherwise it does not belong to the painting
      */
     private static boolean hasVisibleSpace(PaintingStyle style) {
-        return !style.flat() && (style.hasFrame() || !style.background().equals(PaintingStyle.TRANSPARENT));
+        return style.hasFrame() || !style.hasOpenBack();
     }
 
     /**

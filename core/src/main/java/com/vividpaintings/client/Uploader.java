@@ -20,6 +20,7 @@ public final class Uploader {
     private static int id;
     private static int sent;
     private static int confirmed;
+    private static boolean cancelled; // Whether we wait for the last answer of the server
 
     /**
      * Gets told how an upload ends
@@ -73,17 +74,19 @@ public final class Uploader {
         id = id + 1 & Integer.MAX_VALUE;
         sent = 0;
         confirmed = 0;
+        cancelled = false;
         PaintingClient.send(new Packets.UploadStart(id, prepared.artwork(), name, hidden, width, height,
                 prepared.file().length, prepared.preview().length));
     }
 
     /**
-     * Stop the upload, the listener is not told about it
+     * Ask the server to stop the upload
+     * <br>The listener still gets told how it ends, as the server could have finished it just before
      */
-    public static void cancel() {
-        if (current == null) return;
+    static void cancel() {
+        if (current == null || cancelled) return;
 
-        reset();
+        cancelled = true;
         PaintingClient.send(new Packets.UploadCancel());
     }
 
@@ -100,7 +103,7 @@ public final class Uploader {
      */
     static void onProgress(Packets.UploadProgress progress) {
         // An answer to an earlier upload can still arrive after the next one was started
-        if (current == null || progress.id() != id) return;
+        if (current == null || cancelled || progress.id() != id) return;
 
         confirmed = Math.max(confirmed, progress.received());
         // The server already has the start of the data

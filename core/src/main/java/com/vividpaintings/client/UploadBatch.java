@@ -31,6 +31,7 @@ public final class UploadBatch {
     private Compression compression = Compression.NONE;
     private boolean hidden;
     private Item active; // Null if nothing is running
+    private boolean cancelled; // Whether the player stopped it, the active image might still wait for the server
     private int version;
 
     public enum State {
@@ -158,10 +159,12 @@ public final class UploadBatch {
         if (isRunning()) return;
 
         // The server only accepts one image at a time
-        if (current != null) {
+        if (current != null && current.isRunning()) {
             current.cancel();
+            current.stop();
         }
         current = this;
+        cancelled = false;
         limits = newLimits;
         compression = newCompression;
         hidden = newHidden;
@@ -172,6 +175,8 @@ public final class UploadBatch {
      * Try again to upload everything that did not work or that was cancelled
      */
     public void retry() {
+        if (isRunning()) return;
+
         for (Item item : items) {
             if (item.state == State.FAILED || item.state == State.CANCELLED) {
                 item.state = State.WAITING;
@@ -184,13 +189,32 @@ public final class UploadBatch {
 
     /**
      * Stop after everything that is already finished
+     * <br>If an image is being uploaded, this has to wait for the server. It could have finished the image just before,
+     * and then trying it again would upload it twice
      */
     public void cancel() {
-        if (!isRunning()) return;
+        if (!isRunning() || cancelled) return;
 
+        cancelled = true;
+        version++;
         if (active.state == State.UPLOADING) {
             Uploader.cancel();
+        } else {
+            stop();
         }
+    }
+
+    /**
+     * Check whether the player stopped it, it can still be running until the server answers
+     */
+    public boolean isCancelled() {
+        return cancelled;
+    }
+
+    /**
+     * A helper function to cancel everything that is not finished
+     */
+    private void stop() {
         active = null;
         for (Item item : items) {
             if (!isFinished(item)) {
@@ -247,9 +271,13 @@ public final class UploadBatch {
     }
 
     /**
-     * A helper function to continue with the next image that waits for it
+     * A helper function to continue with the next image that waits for it, unless the player stopped it
      */
     private void next() {
+        if (cancelled) {
+            stop();
+            return;
+        }
         active = items.stream().filter(item -> item.state == State.WAITING).findFirst().orElse(null);
         version++;
         if (active != null) {
@@ -303,6 +331,11 @@ public final class UploadBatch {
              */
             @Override
             public void failed(String error) {
+                // The reason does not matter if the player does not want it anymore
+                if (cancelled) {
+                    stop();
+                    return;
+                }
                 if (error.equals("too_fast") && item.retries++ < MAX_RETRIES) {
                     sendLater(item);
                     return;

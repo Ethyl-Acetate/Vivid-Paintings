@@ -21,7 +21,7 @@ import java.util.regex.Pattern;
  * @param background What is visible behind the image, one of the constants below or the ID of a block
  * @param glow       Whether it is brighter than its surroundings
  * @param flat       Whether only the image is shown, like a sticker without a canvas
- * @param twoSided   Whether a sticker can be seen from behind, has no effect on other paintings
+ * @param twoSided   Whether the image can be seen from behind, has no effect if there is a background
  * @param filter     How the pixels look up close
  */
 public record PaintingStyle(int width, int height, Alignment alignment, int rotation, Mirroring mirror, int offsetX, int offsetY,
@@ -207,6 +207,20 @@ public record PaintingStyle(int width, int height, Alignment alignment, int rota
 
     public boolean hasFrame() {
         return !frame.isEmpty() && !flat;
+    }
+
+    /**
+     * Check whether there is nothing behind the image, otherwise nobody can see it from there
+     */
+    public boolean hasOpenBack() {
+        return flat || background.equals(TRANSPARENT);
+    }
+
+    /**
+     * Check whether the image can be seen from both sides
+     */
+    public boolean isVisibleFromBehind() {
+        return twoSided && hasOpenBack();
     }
 
     /**

@@ -207,7 +207,7 @@ public final class PaintingServer {
                 UploadManager.reject(user, p, "too_fast");
             }
         } else if (packet instanceof Packets.UploadCancel) {
-            uploads.cancel(user.id());
+            uploads.cancelByPlayer(user);
         } else if (packet instanceof Packets.AttackPainting p) {
             WorldPainting painting = limiter.allows(RateLimiter.Kind.ATTACK) ? user.findPainting(p.entity()) : null;
             // If the normal attack worked as well, the painting does not exist anymore

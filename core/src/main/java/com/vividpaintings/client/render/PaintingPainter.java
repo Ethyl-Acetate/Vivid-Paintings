@@ -125,22 +125,23 @@ public final class PaintingPainter {
         ClientImage image = artwork.isBlank() || muted ? null : ClientImages.get().use(artwork);
         boolean loaded = image != null && image.finestLevel() >= 0;
         boolean covered = loaded && !artwork.alpha() && layout.isCovered();
-        // Without a background nothing holds the image in front of the wall, then it lies directly on it like a sticker.
-        // But a painting must never be completely invisible, so this needs an image
+        // A transparent background needs an image, as a painting must never be completely invisible.
+        // If the image hides the whole canvas, only its edges are visible. They would be in the way when looking from behind
         boolean transparent = style.background().equals(PaintingStyle.TRANSPARENT);
-        boolean hasCanvas = !style.flat() && (!loaded || covered || !transparent);
+        boolean hasCanvas = !style.flat() && (!loaded || !transparent || covered && !style.isVisibleFromBehind());
 
         double back = -PaintingShape.THICKNESS / 2;
         double distanceToWall = Math.max(MIN_GAP, viewer.position().lengthSquared() * GAP_PER_SQUARE_BLOCK);
         double gap = Math.min(MAX_GAP, distanceToWall);
-        front = hasCanvas ? PaintingShape.THICKNESS / 2 : back + distanceToWall;
+        // Only stickers lie directly on the wall, the background makes no difference for the position of the image
+        front = style.flat() ? back + distanceToWall : PaintingShape.THICKNESS / 2;
 
         // 2. Get the visible parts of the image
         List<Part> parts = new ArrayList<>();
         if (loaded) {
             placement = ImagePlacement.of(artwork, style, layout);
             area = placement.visibleArea(layout);
-            fromBehind = style.flat() && style.twoSided() && viewer.position().dot(normal.vector()) < front;
+            fromBehind = style.isVisibleFromBehind() && viewer.position().dot(normal.vector()) < front;
             collectParts(image, parts);
         }
 
@@ -152,7 +153,19 @@ public final class PaintingPainter {
             drawBox(-halfWidth, -halfHeight, back, halfWidth, halfHeight, parts.isEmpty() ? front : front - gap, parts.isEmpty() || !covered);
         }
 
-        // 4. Draw the image
+        // 4. Draw the frame around it. Without a canvas its inner sides can be visible through the image, so it has to be there first
+        if (style.hasFrame()) {
+            plain = false;
+            target.useBlock(style.frame(), !hasCanvas && artwork.alpha());
+            double w = layout.frame();
+            double depth = PaintingShape.THICKNESS / 2 + FRAME_DEPTH;
+            drawBox(-halfWidth - w, halfHeight, back, halfWidth + w, halfHeight + w, depth, true);
+            drawBox(-halfWidth - w, -halfHeight - w, back, halfWidth + w, -halfHeight, depth, true);
+            drawBox(-halfWidth - w, -halfHeight, back, -halfWidth, halfHeight, depth, true);
+            drawBox(halfWidth, -halfHeight, back, halfWidth + w, halfHeight, depth, true);
+        }
+
+        // 5. Draw the image
         boolean smooth = style.filter() == PaintingStyle.Filter.SMOOTH ||
                          style.filter() == PaintingStyle.Filter.DEFAULT && Config.client().smoothCloseUp;
         for (Part part : parts) {
@@ -161,25 +174,13 @@ public final class PaintingPainter {
         }
 
         // Where tiles of different sizes meet, tiny gaps can appear. Put the coarsest version of the image behind them
-        if (hasCanvas && covered && parts.size() > 1) {
+        if (!style.flat() && covered && parts.size() > 1) {
             int root = Pyramid.topLevel(artwork.width(), artwork.height());
             Tile tile = ClientImages.get().tiles().want(image, root, 0, 0, PRIORITY_ROOT, ClientImages.get().frame());
             if (tile.isReady()) {
                 target.useImage(tile.texture(), false, smooth);
-                drawPart(new Part(tile, root, 0, 0), front - gap);
+                drawPart(new Part(tile, root, 0, 0), fromBehind ? front + gap : front - gap);
             }
-        }
-
-        // 5. Draw the frame around it
-        if (style.hasFrame()) {
-            plain = false;
-            target.useBlock(style.frame(), false);
-            double w = layout.frame();
-            double depth = PaintingShape.THICKNESS / 2 + FRAME_DEPTH;
-            drawBox(-halfWidth - w, halfHeight, back, halfWidth + w, halfHeight + w, depth, true);
-            drawBox(-halfWidth - w, -halfHeight - w, back, halfWidth + w, -halfHeight, depth, true);
-            drawBox(-halfWidth - w, -halfHeight, back, -halfWidth, halfHeight, depth, true);
-            drawBox(halfWidth, -halfHeight, back, halfWidth + w, halfHeight, depth, true);
         }
     }
 

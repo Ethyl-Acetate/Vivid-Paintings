@@ -37,6 +37,11 @@ public interface Canvas {
     void block(String id, int x, int y);
 
     /**
+     * Draw an item of Minecraft as it looks in an inventory, with a size of 16x16
+     */
+    void item(String id, int x, int y);
+
+    /**
      * Draw a part of a texture, `u` and `v` are its texture coordinates
      */
     void image(AtlasTexture texture, double x0, double y0, double x1, double y1, float u0, float v0, float u1, float v1);

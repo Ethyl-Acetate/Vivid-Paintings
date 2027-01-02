@@ -5,6 +5,8 @@ import com.vividpaintings.client.gui.Menu;
 import com.vividpaintings.client.gui.TestHost;
 import com.vividpaintings.client.gui.Text;
 import com.vividpaintings.client.tile.AtlasTexture;
+import com.vividpaintings.network.Packets;
+import com.vividpaintings.network.Protocol;
 import com.vividpaintings.painting.Artwork;
 import com.vividpaintings.painting.GridPos;
 import com.vividpaintings.painting.Obstruction;
@@ -15,6 +17,7 @@ import com.vividpaintings.server.ServerPlatform;
 import com.vividpaintings.server.User;
 import com.vividpaintings.server.WorldPainting;
 
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Collection;
 import java.util.Collections;
@@ -33,6 +36,8 @@ public final class TestClient implements ClientPlatform {
     private final PaintingServer server;
     private final TestHost host;
     private final Set<Permission> forbidden = EnumSet.noneOf(Permission.class);
+    private final Queue<byte[]> lateResults = new ConcurrentLinkedQueue<>(); // Results of uploads that are still on their way
+    private boolean delayed;
     private Menu menu;
     private long time;
 
@@ -165,6 +170,10 @@ public final class TestClient implements ClientPlatform {
          */
         @Override
         public void send(byte[] packet) {
+            if (delayed && isResult(packet)) {
+                lateResults.add(packet);
+                return;
+            }
             // Answer later, like over a real network
             tasks.add(() -> PaintingClient.receive(packet));
         }
@@ -199,6 +208,29 @@ public final class TestClient implements ClientPlatform {
 
     public TestHost host() {
         return host;
+    }
+
+    /**
+     * Helper to check whether a packet contains the result of an upload
+     */
+    private static boolean isResult(byte[] packet) {
+        try {
+            return Protocol.decode(packet, false) instanceof Packets.UploadResult;
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * Simulate a slow network for the results of uploads
+     * @param value true to keep them back, false to let all of them arrive
+     */
+    public void delayResults(boolean value) {
+        delayed = value;
+        while (!value && !lateResults.isEmpty()) {
+            byte[] packet = lateResults.remove();
+            tasks.add(() -> PaintingClient.receive(packet));
+        }
     }
 
     /**

@@ -126,10 +126,11 @@ public abstract class Menu {
 
     /**
      * Show a picture of the gallery on the painting, and let the player change how it looks
+     * @param sizeChosen Whether the player has just chosen the size of this picture
      */
-    protected void use(GalleryEntry entry) {
+    protected void use(GalleryEntry entry, boolean sizeChosen) {
         StyleEditor editor = new StyleEditor(painting);
-        editor.use(entry);
+        editor.use(entry, sizeChosen);
         open(new StyleMenu(editor));
     }
 }

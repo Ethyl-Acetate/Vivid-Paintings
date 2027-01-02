@@ -2,6 +2,7 @@
 package com.vividpaintings.client;
 
 import com.vividpaintings.Config;
+import com.vividpaintings.client.gui.GalleryMenu;
 import com.vividpaintings.client.gui.UploadMenu;
 import com.vividpaintings.image.ImageCodec;
 import com.vividpaintings.image.ImageFile;
@@ -28,6 +29,7 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -155,7 +157,7 @@ class UploadBatchTest {
         batch.start(limits, Compression.NONE, true);
         client.waitFor(() -> batch.count(UploadBatch.State.DONE) == 5);
         batch.cancel();
-        assertFalse(batch.isRunning());
+        client.waitFor(() -> !batch.isRunning());
 
         // 1. Nothing more arrives, and everything that was finished stays
         int done = batch.count(UploadBatch.State.DONE);
@@ -182,6 +184,68 @@ class UploadBatchTest {
         }
         assertNull(UploadBatch.current());
         assertEquals(20, gallery().size());
+    }
+
+    /**
+     * The server can finish an image while the player cancels it, then it must not be uploaded again
+     */
+    @Test
+    void finishedImageIsNotUploadedAgain() throws Exception {
+        // 1. The server already has the first image, but the client does not know it yet
+        UploadBatch batch = new UploadBatch();
+        batch.add(photos(3));
+        client.delayResults(true);
+        batch.start(limits, Compression.NONE, false);
+        client.waitFor(() -> gallery().size() == 1);
+        batch.cancel();
+        client.work();
+
+        // 2. Until the answer arrives nothing can start again, then it counts
+        assertTrue(batch.isRunning());
+        batch.retry();
+        client.work();
+        client.delayResults(false);
+        client.waitFor(() -> !batch.isRunning());
+        client.work();
+        assertEquals(List.of(UploadBatch.State.DONE, UploadBatch.State.CANCELLED, UploadBatch.State.CANCELLED), states(batch));
+        assertNotNull(batch.items().get(0).result());
+
+        // 3. Only the other two are missing
+        batch.retry();
+        client.waitFor(() -> !batch.isRunning());
+        assertEquals(3, batch.count(UploadBatch.State.DONE));
+        assertEquals(3, gallery().size());
+    }
+
+    /**
+     * The same with a single image in the menu, which must not change the painting
+     */
+    @Test
+    void singleImageCanBeCancelled() throws Exception {
+        UploadMenu menu = new UploadMenu(new TestClient.Painting(Artwork.BLANK), limits);
+        client.open(menu);
+        menu.load(photos(1));
+        client.waitFor(() -> menu.prepared() != null);
+
+        // 1. In time, then it can be uploaded again
+        client.host().find("upload").click();
+        client.host().find("cancel").click();
+        client.waitFor(() -> client.host().find("upload") != null);
+        assertEquals(0, gallery().size());
+        assertNull(menu.error());
+
+        // 2. Too late
+        client.delayResults(true);
+        client.host().find("upload").click();
+        client.waitFor(() -> gallery().size() == 1);
+        client.host().find("cancel").click();
+        client.work();
+        assertFalse(client.host().find("cancel").enabled());
+        client.delayResults(false);
+        client.waitFor(() -> client.menu() != menu);
+        assertInstanceOf(GalleryMenu.class, client.menu());
+        assertEquals(1, gallery().size());
+        assertNull(UploadBatch.current());
     }
 
     /**

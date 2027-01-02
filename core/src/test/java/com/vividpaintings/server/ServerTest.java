@@ -455,7 +455,12 @@ class ServerTest {
             if (reason == 0) {
                 server.playerLeft(player.id);
             } else if (reason == 1) {
+                // Only the first one has something to cancel
                 player.say(new Packets.UploadCancel());
+                assertEquals("cancelled", player.await(Packets.UploadResult.class).error());
+                player.received.clear();
+                player.say(new Packets.UploadCancel());
+                assertNull(player.find(Packets.UploadResult.class));
             } else if (reason == 2) {
                 // Starting the next one cancels the last one
                 player.startUpload(Artwork.BLANK, new byte[1], 0, new byte[0], false);

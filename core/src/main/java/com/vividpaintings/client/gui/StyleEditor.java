@@ -86,10 +86,14 @@ public final class StyleEditor {
 
     /**
      * Show a picture of the gallery
+     * @param sizeChosen Whether the player has just chosen the size of this picture, otherwise it is only a suggestion
      */
-    void use(GalleryEntry entry) {
+    void use(GalleryEntry entry, boolean sizeChosen) {
+        // Nothing has to change if the painting already shows this image, its size was chosen for this wall
+        boolean sameImage = entry.artwork().hash().equals(artwork.hash());
         // If the player chose a shape that is independent of the image, the next image gets the same one
-        if (artwork.isBlank() || style.alignment() == PaintingStyle.Alignment.FIT) {
+        boolean fitsImage = artwork.isBlank() || style.alignment() == PaintingStyle.Alignment.FIT;
+        if (fitsImage && (sizeChosen || !sameImage)) {
             // The size was suggested by the uploader, who does not know about the rotation
             style = style.isSideways() ? style.withSize(entry.height(), entry.width()) : style.withSize(entry.width(), entry.height());
         }

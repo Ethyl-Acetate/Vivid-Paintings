@@ -221,7 +221,7 @@ public class GalleryMenu extends Menu {
             }
             PaintingClient.send(new Packets.Favorite(entry.id(), favorite));
         } else if (primary && !MuteList.get().isMuted(entry)) {
-            use(entry);
+            use(entry, false);
         } else {
             open(new EntryMenu(painting, entry, favorites.contains(entry.id()), content.moderator(), content.canDelete()));
         }

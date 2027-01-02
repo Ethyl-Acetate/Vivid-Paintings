@@ -8,6 +8,7 @@ import com.vividpaintings.client.ImageSource;
 import com.vividpaintings.client.PaintingClient;
 import com.vividpaintings.client.UploadBatch;
 import com.vividpaintings.client.Uploader;
+import com.vividpaintings.client.gui.StyleMenu;
 import com.vividpaintings.client.gui.UploadMenu;
 import com.vividpaintings.client.tile.ClientImages;
 import com.vividpaintings.client.tile.TileCache;
@@ -31,6 +32,7 @@ import com.vividpaintings.server.GameUser;
 import com.vividpaintings.server.PaintingServer;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.MouseHandler;
 import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractButton;
@@ -66,6 +68,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -356,6 +359,7 @@ public final class SelfTest {
             PaintingClient.openMenu(clientPainting(wall.get(4)));
             return null;
         });
+        press("vividpaintings.gui.gallery");
         pause(3000);
         screenshot("gui_gallery");
         closeScreen();
@@ -470,7 +474,7 @@ public final class SelfTest {
         for (boolean upgraded : new boolean[]{false, true}) {
             onServer(() -> {
                 PaintingData data = painting.state().data().withOwner(client.player.getUUID(), "Owner");
-                painting.setState(painting.state().withData(upgraded ? data.withUpgrade(PaintingData.Upgrade.GLOWING) : data));
+                painting.setState(painting.state().withData(upgraded ? data.withUpgrade(PaintingData.Upgrade.STURDY).withUpgrade(PaintingData.Upgrade.GLOWING) : data));
                 return null;
             });
             look(painting.position().add(0, 0, 3), 180);
@@ -478,7 +482,6 @@ public final class SelfTest {
                 PaintingClient.openMenu(clientPainting(painting));
                 return null;
             });
-            press("vividpaintings.gui.style");
             LOGGER.info("RESULT checkbox for glowing, upgraded {}: {}", upgraded, onClient(() -> hasButton("vividpaintings.gui.glowing")) == upgraded ? "correct" : "WRONG");
             screenshot("gui_style_glowing_" + upgraded);
             closeScreen();
@@ -497,8 +500,9 @@ public final class SelfTest {
             pause(200);
             click(client.options.keyUse);
             pause(500);
-            boolean opened = onClient(() -> client.screen != null);
-            LOGGER.info("RESULT right click as {}: {}", who, opened == !who.equals("guest") ? "correct" : "WRONG");
+            // It already has a picture, so this has to lead to its look
+            boolean correct = onClient(() -> who.equals("guest") ? client.screen == null : PaintingClient.platform().menu() instanceof StyleMenu);
+            LOGGER.info("RESULT right click as {}: {}", who, correct ? "correct" : "WRONG");
             closeScreen();
         }
         onServer(() -> {
@@ -609,6 +613,23 @@ public final class SelfTest {
     }
 
     /**
+     * Pretend that the mouse is at a certain place of the menu, the real one is ignored during the test
+     * @param x Position in units of the menu
+     */
+    void moveMouse(double x, double y) throws Exception {
+        onClient(() -> {
+            double scale = client.getWindow().getGuiScale();
+            for (String axis : new String[]{"xpos", "ypos"}) {
+                // Normally only the window can change it
+                Field field = MouseHandler.class.getDeclaredField(axis);
+                field.setAccessible(true);
+                field.setDouble(client.mouseHandler, (axis.equals("xpos") ? x : y) * scale);
+            }
+            return null;
+        });
+    }
+
+    /**
      * Press a key or a mouse button for a moment
      */
     void click(KeyMapping key) throws Exception {
@@ -623,6 +644,7 @@ public final class SelfTest {
      */
     private void testLook() throws Exception {
         showStyles();
+        showOpenBacks();
         showMenus();
         moveAlongWall();
         useChestBehind();
@@ -702,6 +724,54 @@ public final class SelfTest {
     }
 
     /**
+     * Take pictures of transparent backgrounds from both sides, and compare them with the other backgrounds
+     */
+    private void showOpenBacks() throws Exception {
+        Artwork photo = upload("photo_00.jpg").artwork();
+        Artwork alpha = upload("alpha.png").artwork();
+        String wood = PaintingStyle.FRAMES.get(0);
+        List<PaintingEntity> paintings = new ArrayList<>();
+
+        // 1. The background must not move the image, which is easy to see from the side
+        PaintingStyle filled = style(3, 3, wood, false, false).withAlignment(PaintingStyle.Alignment.FILL);
+        for (String background : new String[]{PaintingStyle.WHITE, PaintingStyle.BLACK, PaintingStyle.TRANSPARENT, "minecraft:bookshelf"}) {
+            paintings.add(show(new BlockPos(0, GROUND + 8, 0), Direction.SOUTH, Direction.UP, photo, filled.withBackground(background)));
+            photograph("background_" + background.replace("minecraft:", ""), new Vec3(2.5, GROUND + 9, 1), 125, 0, paintings);
+        }
+
+        // 2. On glass: covers the canvas, the same one visible from behind, two with empty space or transparent parts,
+        // one that is not visible from behind, and one where the background hides the back side
+        command("fill -14 " + (GROUND + 6) + " -1 14 " + (GROUND + 12) + " -1 minecraft:glass");
+        PaintingStyle open = style(3, 2, wood, false, false).withBackground(PaintingStyle.TRANSPARENT);
+        PaintingStyle visible = open.withTwoSided(true);
+        PaintingStyle[] styles = {open, visible, visible.withSize(3, 3).withAlignment(PaintingStyle.Alignment.FILL), visible.withFrame("").withSize(3, 3),
+                open.withSize(3, 3), visible.withBackground(PaintingStyle.WHITE)};
+        for (int i = 0; i < styles.length; i++) {
+            Artwork artwork = i == 3 || i == 4 ? alpha : photo;
+            paintings.add(show(new BlockPos(-10 + i * 4, GROUND + 8, 0), Direction.SOUTH, Direction.UP, artwork, styles[i]));
+        }
+        photograph("open_back_front", new Vec3(0.5, GROUND + 9, 9), 180, 0, List.of());
+        photograph("open_back_side", new Vec3(13, GROUND + 9, 2.5), 110, 0, List.of());
+        photograph("open_back_behind", new Vec3(0.5, GROUND + 9, -10), 0, 0, List.of());
+        photograph("open_back_behind_side", new Vec3(13, GROUND + 9, -3.5), 70, 0, paintings);
+        command("fill -14 " + (GROUND + 6) + " -1 14 " + (GROUND + 12) + " -1 minecraft:stone_bricks");
+
+        // 3. Above and below a layer of glass, both are seen from above and from below
+        onServer(() -> {
+            fillCeiling("minecraft:glass");
+            return null;
+        });
+        paintings.add(show(new BlockPos(-2, GROUND + 5, 4), Direction.DOWN, Direction.NORTH, photo, visible));
+        paintings.add(show(new BlockPos(2, GROUND + 7, 4), Direction.UP, Direction.NORTH, photo, visible));
+        photograph("open_back_below", new Vec3(0.5, GROUND + 2.5, 4.5), 180, -90, List.of());
+        photograph("open_back_above", new Vec3(0.5, GROUND + 11, 4.5), 180, 90, paintings);
+        onServer(() -> {
+            fillCeiling("minecraft:air");
+            return null;
+        });
+    }
+
+    /**
      * Click through the menus that change the look
      */
     private void showMenus() throws Exception {
@@ -713,7 +783,6 @@ public final class SelfTest {
             PaintingClient.openMenu(clientPainting(painting));
             return null;
         });
-        press("vividpaintings.gui.style");
         screenshot("gui_style_start");
 
         // 1. Go through the options as a player would do it. Turning a mirrored image clockwise counts backwards
