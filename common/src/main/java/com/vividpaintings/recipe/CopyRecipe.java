@@ -46,10 +46,13 @@ public class CopyRecipe extends CustomRecipe {
 
     /**
      * Check whether there are exactly two paintings, and only one of them has an image
+     * <br>A slideshow can only be copied to a painting with the same upgrade
      */
     @Override
     public boolean matches(CraftingInput input, Level level) {
-        return !find(input, true).isEmpty() && !find(input, false).isEmpty();
+        ItemStack original = find(input, true);
+        ItemStack blank = find(input, false);
+        return !original.isEmpty() && !blank.isEmpty() && PaintingItem.dataOf(blank).canCopy(PaintingItem.dataOf(original));
     }
 
     /**

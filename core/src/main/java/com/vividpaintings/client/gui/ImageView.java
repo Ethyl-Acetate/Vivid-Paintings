@@ -8,6 +8,7 @@ import com.vividpaintings.client.tile.Tile;
 import com.vividpaintings.image.Pyramid;
 import com.vividpaintings.painting.Artwork;
 import com.vividpaintings.painting.GalleryEntry;
+import com.vividpaintings.painting.Slide;
 
 final class ImageView {
     // Loading order, menus go before everything in the world
@@ -60,8 +61,15 @@ final class ImageView {
      * Draw a picture of the gallery, unless the player does not want to see it, see `draw`
      */
     static void drawEntry(Canvas canvas, GalleryEntry entry, int areaX, int areaY, int areaWidth, int areaHeight) {
-        if (!MuteList.get().isMuted(entry)) {
-            draw(canvas, entry.artwork(), areaX, areaY, areaWidth, areaHeight);
+        drawSlide(canvas, Slide.of(entry), areaX, areaY, areaWidth, areaHeight);
+    }
+
+    /**
+     * Draw an image of a painting, unless the player does not want to see it, see `draw`
+     */
+    static void drawSlide(Canvas canvas, Slide slide, int areaX, int areaY, int areaWidth, int areaHeight) {
+        if (!MuteList.get().isMuted(slide)) {
+            draw(canvas, slide.artwork(), areaX, areaY, areaWidth, areaHeight);
             return;
         }
         canvas.fill(areaX, areaY, areaX + areaWidth, areaY + areaHeight, 0xFF202020);

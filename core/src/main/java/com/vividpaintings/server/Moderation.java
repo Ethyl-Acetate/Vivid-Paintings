@@ -10,7 +10,7 @@ import com.vividpaintings.painting.Artwork;
 import com.vividpaintings.painting.BannedImage;
 import com.vividpaintings.painting.GalleryEntry;
 import com.vividpaintings.painting.ImageReport;
-import com.vividpaintings.painting.PaintingData;
+import com.vividpaintings.painting.Slide;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -125,13 +125,13 @@ public final class Moderation {
             return entry != null && PaintingServer.canUse(user, entry) ? entry : null;
         }
 
+        // A slideshow could already show another image, so the player has to tell us which one they mean
         WorldPainting painting = user.findPainting(report.entity());
-        if (painting == null || painting.state().artwork().isBlank()) return null;
-        PaintingData data = painting.state().data();
-        if (!owner.canSee(user, data.artwork().hash())) return null;
+        Slide slide = painting == null ? null : painting.state().data().findSlide(report.image());
+        if (slide == null || !owner.canSee(user, report.image())) return null;
         // Several players could have uploaded the same image, prefer the one whose picture was used for the painting
-        return gallery.usersOf(data.artwork().hash()).stream().filter(entry -> entry.artwork().equals(data.artwork()) && !entry.pending())
-                .min(Comparator.comparing(entry -> !entry.owner().equals(data.uploader()))).orElse(null);
+        return gallery.usersOf(report.image()).stream().filter(entry -> entry.artwork().equals(slide.artwork()) && !entry.pending())
+                .min(Comparator.comparing(entry -> !entry.owner().equals(slide.uploader()))).orElse(null);
     }
 
     /**
@@ -326,7 +326,7 @@ public final class Moderation {
         List<GalleryEntry> entries = withOriginal(hash);
         if (!banned.containsKey(hash)) {
             GalleryEntry first = entries.isEmpty() ? null : entries.get(0);
-            banned.put(hash, new BannedImage(hash, first == null ? "" : first.name(), first == null ? PaintingData.NOBODY : first.owner(),
+            banned.put(hash, new BannedImage(hash, first == null ? "" : first.name(), first == null ? Slide.NOBODY : first.owner(),
                     first == null ? "" : first.ownerName(), operator.name(), System.currentTimeMillis()));
             bannedFile.save(banned.values());
             VividPaintings.LOGGER.info("{} ({}) banned image {}", operator.name(), operator.id(), hash);

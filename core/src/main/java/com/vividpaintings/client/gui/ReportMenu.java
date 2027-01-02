@@ -6,28 +6,43 @@ import com.vividpaintings.client.PaintingClient;
 import com.vividpaintings.network.Packets;
 import com.vividpaintings.painting.GalleryEntry;
 import com.vividpaintings.painting.ImageReport;
+import com.vividpaintings.painting.Slide;
 
 import java.util.Optional;
 
 public class ReportMenu extends Menu {
     private final Menu parent;
-    private final GalleryEntry entry; // Null to report the image on the painting
+    private final GalleryEntry entry; // Null to report an image on the painting
+    private final Slide slide; // The image on the painting, null to report a picture of the gallery
     private MenuHost.Control send;
     private String reason = "";
     private boolean waiting; // Whether the server did not answer yet
     private Text result; // The answer of the server, null if there is none yet
     private boolean accepted;
 
-    /**
-     * Constructor
-     * @param parent   The menu to go back to
-     * @param painting The painting whose menu is open
-     * @param entry    The picture of the gallery, null to report the image on the painting
-     */
-    public ReportMenu(Menu parent, ClientPainting painting, GalleryEntry entry) {
+    private ReportMenu(Menu parent, ClientPainting painting, GalleryEntry entry, Slide slide) {
         super(Text.of("report"), painting);
         this.parent = parent;
         this.entry = entry;
+        this.slide = slide;
+    }
+
+    /**
+     * Constructor
+     * <br>Reports a picture of the gallery
+     * @param parent   The menu to go back to
+     * @param painting The painting whose menu is open
+     */
+    public ReportMenu(Menu parent, ClientPainting painting, GalleryEntry entry) {
+        this(parent, painting, entry, null);
+    }
+
+    /**
+     * Constructor
+     * <br>Reports an image on the painting, see above
+     */
+    public ReportMenu(Menu parent, ClientPainting painting, Slide slide) {
+        this(parent, painting, null, slide);
     }
 
     /**
@@ -62,7 +77,8 @@ public class ReportMenu extends Menu {
     private void send() {
         waiting = true;
         int entity = painting == null ? 0 : painting.entityId();
-        PaintingClient.send(new Packets.Report(Optional.ofNullable(entry).map(GalleryEntry::id), entity, reason));
+        String image = slide == null ? "" : slide.artwork().hash();
+        PaintingClient.send(new Packets.Report(Optional.ofNullable(entry).map(GalleryEntry::id), entity, image, reason));
         host.rebuild();
     }
 
@@ -99,7 +115,7 @@ public class ReportMenu extends Menu {
         if (entry != null) {
             ImageView.drawEntry(canvas, entry, 20, 76, width - 40, height - 108);
         } else {
-            ImageView.draw(canvas, painting.state().artwork(), 20, 76, width - 40, height - 108);
+            ImageView.draw(canvas, slide.artwork(), 20, 76, width - 40, height - 108);
         }
     }
 }

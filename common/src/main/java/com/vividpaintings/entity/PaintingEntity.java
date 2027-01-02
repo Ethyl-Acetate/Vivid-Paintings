@@ -1,17 +1,21 @@
 // `PaintingEntity.java`: The painting on a wall, floor or ceiling
 package com.vividpaintings.entity;
 
+import com.vividpaintings.Config;
 import com.vividpaintings.Content;
 import com.vividpaintings.client.ClientPainting;
 import com.vividpaintings.client.GameClient;
+import com.vividpaintings.client.render.SlidePlayer;
 import com.vividpaintings.painting.GridPos;
 import com.vividpaintings.painting.Obstruction;
 import com.vividpaintings.painting.PaintingData;
 import com.vividpaintings.painting.PaintingShape;
 import com.vividpaintings.painting.PaintingState;
 import com.vividpaintings.painting.Side;
+import com.vividpaintings.painting.Slideshow;
 import com.vividpaintings.server.GameUser;
 import com.vividpaintings.server.PaintingServer;
+import com.vividpaintings.server.SlideSwitch;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
@@ -50,9 +54,17 @@ public class PaintingEntity extends BlockAttachedEntity implements ClientPaintin
     // The same as `pos`, sent together with `STATE`. Otherwise the painting could jump for a moment when it gets another block
     private static final EntityDataAccessor<BlockPos> BLOCK = SynchedEntityData.defineId(PaintingEntity.class, EntityDataSerializers.BLOCK_POS);
 
+    // Which image of a slideshow the redstone signal chose. It is not a part of `STATE`, so switching only sends a single number
+    private static final EntityDataAccessor<Integer> SLIDE = SynchedEntityData.defineId(PaintingEntity.class, EntityDataSerializers.INT);
+
+    // The shortest time between two images that the server allows, as clients switch on their own if there is a timer
+    private static final EntityDataAccessor<Integer> FASTEST_SLIDES = SynchedEntityData.defineId(PaintingEntity.class, EntityDataSerializers.INT);
+
     // The content of `STATE`, so it does not have to be read again in each frame
     private PaintingState state = PaintingState.DEFAULT;
 
+    private final SlideSwitch slideSwitch = new SlideSwitch(); // Only used by the server
+    private SlidePlayer slides; // Only used by the client, null if it was not needed yet
     private boolean inLevel; // Whether the painting is a part of the world, and not only about to be placed
 
     public PaintingEntity(EntityType<? extends PaintingEntity> type, Level level) {
@@ -86,6 +98,8 @@ public class PaintingEntity extends BlockAttachedEntity implements ClientPaintin
     protected void defineSynchedData(SynchedEntityData.Builder builder) {
         builder.define(STATE, new CompoundTag());
         builder.define(BLOCK, BlockPos.ZERO);
+        builder.define(SLIDE, 0);
+        builder.define(FASTEST_SLIDES, new Config.Server().minSlideTicks);
     }
 
     @Override
@@ -148,6 +162,29 @@ public class PaintingEntity extends BlockAttachedEntity implements ClientPaintin
     @Override
     public boolean isGone() {
         return isRemoved();
+    }
+
+    @Override
+    public SlidePlayer slides() {
+        if (slides == null) {
+            slides = new SlidePlayer();
+        }
+        return slides;
+    }
+
+    @Override
+    public int slide() {
+        return entityData.get(SLIDE);
+    }
+
+    @Override
+    public int fastestSlides() {
+        return entityData.get(FASTEST_SLIDES);
+    }
+
+    @Override
+    public long worldTime() {
+        return level().getGameTime();
     }
 
     /**
@@ -218,6 +255,58 @@ public class PaintingEntity extends BlockAttachedEntity implements ClientPaintin
         if (!level().isClientSide && !level().isLoaded(pos.relative(getFacing().getOpposite()))) return;
 
         super.tick();
+        if (!level().isClientSide && !isRemoved() && state.data().has(PaintingData.Upgrade.SLIDESHOW)) {
+            updateSlide();
+        }
+    }
+
+    /**
+     * A helper function to choose the image of a slideshow on the server
+     * <br>With a timer there is nothing to do, as the clients only need to know the time
+     */
+    private void updateSlide() {
+        // This only sends something if the setting was changed
+        int fastest = Config.server().minSlideTicks;
+        entityData.set(FASTEST_SLIDES, fastest);
+
+        Slideshow slideshow = state.data().slideshow();
+        if (slideshow.count() == 1 || !slideshow.mode().usesRedstone()) {
+            slideSwitch.pause();
+            return;
+        }
+        // Not all paintings have to do this at the same time
+        if ((level().getGameTime() + getId()) % SlideSwitch.CHECK_INTERVAL != 0) return;
+
+        int signal = findSignal(SlideSwitch.enough(slideshow.mode()));
+        if (signal < 0) {
+            slideSwitch.pause();
+        } else {
+            entityData.set(SLIDE, slideSwitch.update(slideshow, signal, level().getGameTime(), fastest));
+        }
+    }
+
+    /**
+     * Find the strongest redstone signal in the wall behind the painting
+     * <br>All blocks that it covers are important, as nobody can see which one the painting is attached to
+     * @param enough Stop the search as soon as there is a signal with this strength
+     * @return       its strength from 0 to 15, -1 if a part of the wall is not loaded
+     */
+    public int findSignal(int enough) {
+        // 1. Get the blocks behind the painting, without the ones it only touches
+        Direction toWall = getFacing().getOpposite();
+        AABB wall = boxOf(shape()).deflate(PaintingShape.THICKNESS / 4).move(Vec3.atLowerCornerOf(toWall.getNormal()));
+        BlockPos from = BlockPos.containing(wall.minX, wall.minY, wall.minZ);
+        BlockPos to = BlockPos.containing(wall.maxX, wall.maxY, wall.maxZ);
+        // A signal can come from two blocks away, through another solid block
+        if (!level().hasChunksAt(from.offset(-2, -2, -2), to.offset(2, 2, 2))) return -1;
+
+        // 2. Ask each of them, they can receive a signal or send one by themselves like a block of redstone
+        int strongest = 0;
+        for (BlockPos block : BlockPos.betweenClosed(from, to)) {
+            strongest = Math.max(strongest, Math.max(level().getBestNeighborSignal(block), level().getSignal(block, toWall)));
+            if (strongest >= enough) break;
+        }
+        return strongest;
     }
 
     @Override
@@ -328,11 +417,17 @@ public class PaintingEntity extends BlockAttachedEntity implements ClientPaintin
     public void addAdditionalSaveData(CompoundTag tag) {
         super.addAdditionalSaveData(tag);
         tag.put(PaintingState.KEY, NbtConverter.toNbt(state.save()));
+        // Everything else can be found out again, but not how many pulses there were
+        if (state.data().slideshow().mode().usesRedstone()) {
+            tag.putInt(SlideSwitch.KEY, slideSwitch.saved());
+        }
     }
 
     @Override
     public void readAdditionalSaveData(CompoundTag tag) {
         setState(PaintingState.load(NbtConverter.fromNbt(tag.getCompound(PaintingState.KEY))));
+        slideSwitch.load(tag.getInt(SlideSwitch.KEY));
+        entityData.set(SLIDE, slideSwitch.saved());
         super.readAdditionalSaveData(tag);
         recalculateBoundingBox();
     }

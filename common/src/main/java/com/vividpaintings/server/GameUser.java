@@ -100,7 +100,7 @@ public record GameUser(MinecraftServer server, GameProfile profile) implements U
     public boolean sees(String file) {
         ServerPlayer player = player();
         return player != null && !player.level().getEntitiesOfClass(PaintingEntity.class, player.getBoundingBox().inflate(VISIBLE_DISTANCE),
-                painting -> painting.state().artwork().uses(file)).isEmpty();
+                painting -> painting.state().data().uses(file)).isEmpty();
     }
 
     @Override

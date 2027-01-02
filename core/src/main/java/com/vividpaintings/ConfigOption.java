@@ -31,6 +31,7 @@ public final class ConfigOption {
             new ConfigOption(Config.Server.class, "megabytesPerSecondTotal", 0.05, UNLIMITED),
             // More would take too long, as all positions around the painting are checked
             new ConfigOption(Config.Server.class, "maxAvoidBlocks", 0, 8),
+            new ConfigOption(Config.Server.class, "minSlideTicks", 1, 1200),
             new ConfigOption(Config.Server.class, "uploadPermissionLevel", 0, MAX_LEVEL),
             new ConfigOption(Config.Server.class, "editOwnPermissionLevel", 0, MAX_LEVEL),
             new ConfigOption(Config.Server.class, "editOthersPermissionLevel", 0, MAX_LEVEL),

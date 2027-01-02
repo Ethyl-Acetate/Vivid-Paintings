@@ -26,6 +26,7 @@ public final class ClientImage {
     TileFile original;
 
     long lastUsed; // The last frame it was needed
+    long lastPreloaded; // The last frame it was expected to be needed soon
     double distance = Double.MAX_VALUE; // How far away the closest painting that needs the original is
     boolean checked; // Whether the server was asked if the image still exists
     long retryAt = Long.MAX_VALUE; // When to ask the server again if it is missing, in milliseconds

@@ -12,7 +12,7 @@ import com.vividpaintings.data.Type;
 import com.vividpaintings.image.Hash;
 import com.vividpaintings.painting.Artwork;
 import com.vividpaintings.painting.GalleryEntry;
-import com.vividpaintings.painting.PaintingData;
+import com.vividpaintings.painting.Slide;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -138,10 +138,10 @@ public final class MuteList {
     }
 
     /**
-     * Check whether the image of a painting is muted
+     * Check whether an image of a painting is muted
      */
-    public boolean isMuted(PaintingData data) {
-        return isMuted(data.artwork(), data.uploader());
+    public boolean isMuted(Slide slide) {
+        return isMuted(slide.artwork(), slide.uploader());
     }
 
     public Mode mode() {

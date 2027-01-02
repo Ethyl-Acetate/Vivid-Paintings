@@ -8,9 +8,15 @@ import com.vividpaintings.network.Packets;
 import com.vividpaintings.painting.Artwork;
 import com.vividpaintings.painting.GalleryEntry;
 import com.vividpaintings.painting.GridPos;
+import com.vividpaintings.painting.PaintingData;
 import com.vividpaintings.painting.PaintingState;
 import com.vividpaintings.painting.PaintingStyle;
+import com.vividpaintings.painting.Slide;
+import com.vividpaintings.painting.Slideshow;
 
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -22,7 +28,7 @@ public final class StyleEditor {
     private static int lastId;
 
     private final ClientPainting painting;
-    private Artwork artwork;
+    private PaintingData data; // The images the player wants, its style is not used
     private PaintingStyle style; // What the player wants, its offset is the last one they chose on their own
 
     // All offsets start at this block. The server can choose another one with each change
@@ -33,13 +39,17 @@ public final class StyleEditor {
     private int offsetX;
     private int offsetY;
 
+    // The gallery entries of images that were added here, the server does not know them before. The key is the hash of the image
+    private final Map<String, UUID> added = new HashMap<>();
+
     private boolean unsent;
+    private boolean unsentSlides; // The same for the slideshow, which has its own packet
     private boolean exact; // Whether the last change was only a movement
     private int sendTimer;
 
     public StyleEditor(ClientPainting painting) {
         this.painting = painting;
-        this.artwork = painting.state().artwork();
+        this.data = painting.state().data();
         this.style = painting.state().style();
         this.block = painting.block();
         this.offsetX = style.offsetX();
@@ -51,7 +61,25 @@ public final class StyleEditor {
     }
 
     Artwork artwork() {
-        return artwork;
+        return data.artwork();
+    }
+
+    /**
+     * Get all images of the painting, the first one decides about its shape
+     */
+    List<Slide> slides() {
+        return data.slides();
+    }
+
+    Slideshow slideshow() {
+        return data.slideshow();
+    }
+
+    /**
+     * Check whether there is no space for another image
+     */
+    boolean isFull() {
+        return data.slideCount() >= Slideshow.MAX_SLIDES;
     }
 
     public PaintingStyle style() {
@@ -89,6 +117,7 @@ public final class StyleEditor {
      * @param sizeChosen Whether the player has just chosen the size of this picture, otherwise it is only a suggestion
      */
     void use(GalleryEntry entry, boolean sizeChosen) {
+        Artwork artwork = data.artwork();
         // Nothing has to change if the painting already shows this image, its size was chosen for this wall
         boolean sameImage = entry.artwork().hash().equals(artwork.hash());
         // If the player chose a shape that is independent of the image, the next image gets the same one
@@ -97,9 +126,30 @@ public final class StyleEditor {
             // The size was suggested by the uploader, who does not know about the rotation
             style = style.isSideways() ? style.withSize(entry.height(), entry.width()) : style.withSize(entry.width(), entry.height());
         }
-        artwork = entry.artwork();
+        data = data.withPicture(entry);
         exact = false;
         send(Optional.of(entry.id()));
+    }
+
+    /**
+     * Add a picture of the gallery behind all other images
+     */
+    void addSlide(GalleryEntry entry) {
+        if (isFull()) return;
+
+        added.put(entry.artwork().hash(), entry.id());
+        List<Slide> slides = data.slides();
+        slides.add(Slide.of(entry));
+        setSlides(slides, data.slideshow().mode(), data.slideshow().interval());
+    }
+
+    /**
+     * Change the images or when to switch between them
+     */
+    void setSlides(List<Slide> slides, Slideshow.Mode mode, int interval) {
+        data = data.withSlides(slides, mode, interval);
+        unsentSlides = true;
+        sendLater();
     }
 
     /**
@@ -137,20 +187,43 @@ public final class StyleEditor {
     }
 
     /**
-     * A helper function to send the newest style, unless the last one was sent just before
+     * A helper function to send everything that changed, unless the last change was sent just before
      */
     private void sendLater() {
-        if (unsent && sendTimer <= 0) {
+        if (sendTimer > 0) return;
+
+        if (unsentSlides) {
+            sendSlides();
+        }
+        if (unsent) {
             send(Optional.empty());
         }
+    }
+
+    /**
+     * Helper to get the number of the next change
+     */
+    private static int nextId() {
+        // Must not be negative
+        lastId = lastId + 1 & Integer.MAX_VALUE;
+        return lastId;
+    }
+
+    /**
+     * A helper function to send the slideshow
+     */
+    private void sendSlides() {
+        unsentSlides = false;
+        sendTimer = SEND_INTERVAL;
+        List<Packets.SlideChoice> choices = data.slides().stream().map(Slide::artwork)
+                .map(artwork -> new Packets.SlideChoice(artwork.hash(), Optional.ofNullable(added.get(artwork.hash())))).toList();
+        PaintingClient.send(new Packets.EditSlides(nextId(), painting.entityId(), choices, data.slideshow().mode(), data.slideshow().interval()));
     }
 
     private void send(Optional<UUID> entry) {
         unsent = false;
         sendTimer = SEND_INTERVAL;
-        // Must not be negative
-        lastId = lastId + 1 & Integer.MAX_VALUE;
-        PaintingClient.send(new Packets.EditPainting(lastId, painting.entityId(), block, entry, style, exact));
+        PaintingClient.send(new Packets.EditPainting(nextId(), painting.entityId(), block, entry, style, exact));
     }
 
     /**
@@ -177,7 +250,7 @@ public final class StyleEditor {
      */
     public boolean receive(Packets.PaintingEdited result) {
         // The player already changed something else, so there will be another answer
-        if (unsent || result.id() != lastId) return false;
+        if (unsent || unsentSlides || result.id() != lastId) return false;
 
         // 1. The painting can hang on another block now, this does not change where the player wanted it to be
         PaintingState state = painting.state();
@@ -187,12 +260,14 @@ public final class StyleEditor {
         block = result.block();
 
         // 2. Compare the rest
-        offsetX = result.style().offsetX();
-        offsetY = result.style().offsetY();
-        boolean accepted = result.artwork().equals(artwork) && result.style().equals(style.withOffset(offsetX, offsetY));
+        PaintingStyle real = result.data().style();
+        offsetX = real.offsetX();
+        offsetY = real.offsetY();
+        boolean accepted = result.data().artwork().equals(data.artwork()) && result.data().slideshow().equals(data.slideshow()) &&
+                           real.equals(style.withOffset(offsetX, offsetY));
         if (!accepted || exact) {
-            artwork = result.artwork();
-            style = result.style();
+            data = result.data();
+            style = real;
         }
         return !accepted;
     }

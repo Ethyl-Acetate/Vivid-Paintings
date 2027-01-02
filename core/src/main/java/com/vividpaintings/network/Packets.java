@@ -11,7 +11,9 @@ import com.vividpaintings.painting.GalleryEntry;
 import com.vividpaintings.painting.GallerySearch;
 import com.vividpaintings.painting.GridPos;
 import com.vividpaintings.painting.ImageReport;
+import com.vividpaintings.painting.PaintingData;
 import com.vividpaintings.painting.PaintingStyle;
+import com.vividpaintings.painting.Slideshow;
 
 import java.util.List;
 import java.util.Optional;
@@ -178,13 +180,15 @@ public final class Packets {
      * Tells the moderators that there is something wrong with a picture, the answer is `ReportResult`
      * @param entry  The gallery entry, empty to report the image of a painting
      * @param entity The painting, only used without an entry
+     * @param image  The hash of the image that the player means, as a painting can have several. Only used without an entry
      */
-    public record Report(Optional<UUID> entry, int entity, String reason) implements Packet {
+    public record Report(Optional<UUID> entry, int entity, String image, String reason) implements Packet {
         static final Schema<Report> SCHEMA = Schema.<Report>builder()
                 .require("entry", Type.optional(Type.uuid()), Report::entry)
                 .require("entity", ENTITY, Report::entity)
+                .require("image", Type.text(Hash.LENGTH, text -> text.isEmpty() || Hash.isValid(text)), Report::image)
                 .require("reason", Type.name(ImageReport.MAX_REASON), Report::reason)
-                .build(v -> new Report(v.next(), v.next(), v.next()));
+                .build(v -> new Report(v.next(), v.next(), v.next(), v.next()));
     }
 
     /**
@@ -242,6 +246,34 @@ public final class Packets {
                 .require("style", PaintingStyle.SCHEMA, EditPainting::style)
                 .require("exact", Type.bool(), EditPainting::exact)
                 .build(v -> new EditPainting(v.next(), v.next(), v.next(), v.next(), v.next(), v.next()));
+    }
+
+    /**
+     * One image of a slideshow as a player wants it
+     * @param image The hash of the original file, enough to find it if the painting already has this image
+     * @param entry The gallery entry of an image that was just added, empty for all others
+     */
+    public record SlideChoice(String image, Optional<UUID> entry) {
+        private static final Type<List<SlideChoice>> LIST = Type.list(Schema.<SlideChoice>builder()
+                .require("image", FILE, SlideChoice::image)
+                .require("entry", Type.optional(Type.uuid()), SlideChoice::entry)
+                .build(v -> new SlideChoice(v.next(), v.next())), Slideshow.MAX_SLIDES);
+    }
+
+    /**
+     * Changes the slideshow of a painting, the answer is `PaintingEdited`
+     * @param id       Any number, it is repeated in the answer
+     * @param slides   All images in their order, including the first one
+     * @param interval Ticks until the next image follows, see `Slideshow`
+     */
+    public record EditSlides(int id, int entity, List<SlideChoice> slides, Slideshow.Mode mode, int interval) implements Packet {
+        static final Schema<EditSlides> SCHEMA = Schema.<EditSlides>builder()
+                .require("id", POSITIVE, EditSlides::id)
+                .require("entity", ENTITY, EditSlides::entity)
+                .require("slides", SlideChoice.LIST, EditSlides::slides)
+                .require("mode", Type.choice(Slideshow.Mode.class), EditSlides::mode)
+                .require("interval", Type.integer(1, Slideshow.MAX_INTERVAL), EditSlides::interval)
+                .build(v -> new EditSlides(v.next(), v.next(), v.next(), v.next(), v.next()));
     }
 
     /**
@@ -316,14 +348,14 @@ public final class Packets {
      * The position can be different, and everything stays as it was if there is not enough space
      * @param id    The number of the change
      * @param block The block in front of the one it hangs on now
+     * @param data  Everything about the painting, the offset of its style starts at this block
      */
-    public record PaintingEdited(int id, GridPos block, Artwork artwork, PaintingStyle style) implements Packet {
+    public record PaintingEdited(int id, GridPos block, PaintingData data) implements Packet {
         static final Schema<PaintingEdited> SCHEMA = Schema.<PaintingEdited>builder()
                 .require("id", POSITIVE, PaintingEdited::id)
                 .require("block", GridPos.SCHEMA, PaintingEdited::block)
-                .require("artwork", Artwork.SCHEMA, PaintingEdited::artwork)
-                .require("style", PaintingStyle.SCHEMA, PaintingEdited::style)
-                .build(v -> new PaintingEdited(v.next(), v.next(), v.next(), v.next()));
+                .require("data", PaintingData.SCHEMA, PaintingEdited::data)
+                .build(v -> new PaintingEdited(v.next(), v.next(), v.next()));
     }
 
     /**

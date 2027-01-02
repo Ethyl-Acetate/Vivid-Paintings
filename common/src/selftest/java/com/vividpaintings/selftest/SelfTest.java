@@ -115,6 +115,9 @@ public final class SelfTest {
     private volatile PaintingEntity watched;
     private final List<Double> seen = new ArrayList<>();
 
+    // Called after each frame, null if nobody needs it
+    volatile Runnable eachFrame;
+
     /**
      * Has to be called after each frame
      */
@@ -124,6 +127,11 @@ public final class SelfTest {
             frames.add(now - lastFrame);
         }
         lastFrame = now;
+
+        Runnable task = eachFrame;
+        if (task != null && client.level != null) {
+            task.run();
+        }
 
         // Remember where the painting was seen
         PaintingEntity painting = watched;
@@ -181,6 +189,9 @@ public final class SelfTest {
             return;
         } else if ("gallery".equals(only)) {
             new GalleryTest(this).run();
+            return;
+        } else if ("slides".equals(only)) {
+            new SlideTest(this).run();
             return;
         } else if ("moderation".equals(only)) {
             moderation.run();
@@ -313,11 +324,14 @@ public final class SelfTest {
         });
         new GalleryTest(this).run();
 
-        // 9. Everything for moderators, and the settings
+        // 9. Many slideshows at once, and redstone
         onServer(() -> {
             client.getSingleplayerServer().overworld().getEntities(Content.PAINTING_ENTITY, entity -> true).forEach(Entity::discard);
             return null;
         });
+        new SlideTest(this).run();
+
+        // 10. Everything for moderators, and the settings
         moderation.run();
     }
 
@@ -1057,7 +1071,7 @@ public final class SelfTest {
         }
     }
 
-    private void command(String command) throws Exception {
+    void command(String command) throws Exception {
         onServer(() -> {
             MinecraftServer server = client.getSingleplayerServer();
             server.getCommands().performPrefixedCommand(server.createCommandSourceStack(), command);
@@ -1175,7 +1189,7 @@ public final class SelfTest {
         return onClient(() -> client.level.getEntitiesOfClass(PaintingEntity.class, AABB.ofSize(position, 1, 1, 1)).getFirst().position());
     }
 
-    private PaintingEntity clientPainting(PaintingEntity painting) {
+    PaintingEntity clientPainting(PaintingEntity painting) {
         return client.level == null ? null : (PaintingEntity) client.level.getEntity(painting.getId());
     }
 
@@ -1204,7 +1218,7 @@ public final class SelfTest {
         settle(700);
     }
 
-    private void settle(long quietTime) throws Exception {
+    void settle(long quietTime) throws Exception {
         pause(quietTime);
         long uploaded;
         do {
@@ -1213,7 +1227,7 @@ public final class SelfTest {
         } while (uploaded != onClient(() -> ClientImages.get().tiles().uploadedTiles()));
     }
 
-    private void measure(String name) throws Exception {
+    void measure(String name) throws Exception {
         synchronized (frames) {
             frames.clear();
         }

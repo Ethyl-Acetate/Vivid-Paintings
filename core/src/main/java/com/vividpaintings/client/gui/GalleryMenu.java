@@ -7,6 +7,7 @@ import com.vividpaintings.client.PaintingClient;
 import com.vividpaintings.network.Packets;
 import com.vividpaintings.painting.GalleryEntry;
 import com.vividpaintings.painting.GallerySearch;
+import com.vividpaintings.painting.Slideshow;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -27,6 +28,10 @@ public class GalleryMenu extends Menu {
 
     // The side length of the star that marks favorites, including some space around it
     private static final int STAR = 11;
+
+    // The size of the number on pictures that are already a part of the slideshow
+    private static final int NUMBER_WIDTH = 15;
+    private static final int NUMBER_HEIGHT = 11;
 
     // The color of the star on a favorite
     private static final int STAR_COLOR = 0xFFFFD040;
@@ -105,7 +110,11 @@ public class GalleryMenu extends Menu {
         host.button(width / 2 + 40, y - 24, 20, Text.literal(">"), () -> turn(1)).setEnabled(loaded && content.page() < content.pages() - 1);
         host.button(gridX, y, quarter, Text.of("upload"), () -> open(new UploadMenu(painting, content.limits())))
                 .setEnabled(loaded && content.canUpload());
-        host.button(gridX + quarter + GAP, y, quarter, Text.of("style"), () -> open(new StyleMenu(new StyleEditor(painting))));
+        if (slides != null) {
+            host.button(gridX + quarter + GAP, y, quarter, Text.of("back"), this::openSlides);
+        } else {
+            host.button(gridX + quarter + GAP, y, quarter, Text.of("style"), () -> open(new StyleMenu(new StyleEditor(painting))));
+        }
         host.button(gridX + 2 * (quarter + GAP), y, quarter, Text.of("mute"), () -> open(new MuteMenu(painting, true))).setHint(Text.of("mute_hint"));
         host.button(gridX + 3 * (quarter + GAP), y, quarter, Text.of("done"), this::close);
 
@@ -171,6 +180,18 @@ public class GalleryMenu extends Menu {
         turn(direction);
     }
 
+    /**
+     * Use a picture. While there is space for more pictures in a slideshow, this menu just stays open
+     */
+    @Override
+    protected void use(GalleryEntry entry, boolean sizeChosen) {
+        if (slides == null || slides.slides().size() + 1 >= Slideshow.MAX_SLIDES) {
+            super.use(entry, sizeChosen);
+        } else {
+            slides.addSlide(entry);
+        }
+    }
+
     @Override
     public void close() {
         open(null);
@@ -234,7 +255,7 @@ public class GalleryMenu extends Menu {
 
     @Override
     public void draw(Canvas canvas, int mouseX, int mouseY) {
-        canvas.centeredText(title(), width / 2, 7, Text.WHITE);
+        canvas.centeredText(slides == null ? title() : Text.of("choose_slides", slides.slides().size(), Slideshow.MAX_SLIDES), width / 2, 7, Text.WHITE);
         if (content == null) {
             canvas.centeredText(Text.of("loading"), width / 2, height / 2, Text.GRAY);
             return;
@@ -251,6 +272,13 @@ public class GalleryMenu extends Menu {
             if (entry.pending()) {
                 canvas.fill(x, y + cellHeight - 11, x + cellWidth, y + cellHeight, 0xC0000000);
                 canvas.shortText(Text.of("pending"), x + 3, y + cellHeight - 9, cellWidth - 6, Text.YELLOW);
+            }
+
+            // The same picture can be used several times, only show the first place
+            int place = slides == null ? -1 : slides.slides().stream().map(slide -> slide.artwork().hash()).toList().indexOf(entry.artwork().hash());
+            if (place >= 0) {
+                canvas.fill(x, y, x + NUMBER_WIDTH, y + NUMBER_HEIGHT, 0xA0000000);
+                canvas.centeredText(Text.literal("" + (place + 1)), x + NUMBER_WIDTH / 2 + 1, y + 2, Text.GREEN);
             }
 
             // All favorites have a star, others only while the mouse is over them
@@ -293,7 +321,8 @@ public class GalleryMenu extends Menu {
         if (!entry.tags().isEmpty()) {
             lines.add(Text.of("tags", String.join(", ", entry.tags())).colored(Text.GRAY));
         }
-        lines.add(Text.of(MuteList.get().isMuted(entry) ? "click_hint_muted" : "click_hint").colored(Text.GRAY));
+        String hint = MuteList.get().isMuted(entry) ? "click_hint_muted" : slides != null ? "click_hint_slides" : "click_hint";
+        lines.add(Text.of(hint).colored(Text.GRAY));
         return lines;
     }
 }

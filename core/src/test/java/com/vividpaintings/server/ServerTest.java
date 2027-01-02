@@ -20,6 +20,8 @@ import com.vividpaintings.painting.PaintingShape;
 import com.vividpaintings.painting.PaintingState;
 import com.vividpaintings.painting.PaintingStyle;
 import com.vividpaintings.painting.Side;
+import com.vividpaintings.painting.Slide;
+import com.vividpaintings.painting.Slideshow;
 import com.vividpaintings.painting.Wand;
 import org.joml.Vector3d;
 import org.junit.jupiter.api.AfterEach;
@@ -343,7 +345,7 @@ class ServerTest {
         private String report(GalleryEntry entry, String reason) {
             received.clear();
             time += 10_000_000_000L;
-            say(new Packets.Report(Optional.of(entry.id()), 0, reason));
+            say(new Packets.Report(Optional.of(entry.id()), 0, "", reason));
             return find(Packets.ReportResult.class).error();
         }
 
@@ -756,7 +758,7 @@ class ServerTest {
         bob.say(new Packets.EditPainting(5, 7, painting.block, Optional.of(visible.id()), style, false));
         assertEquals(visible.artwork(), painting.state.artwork());
         assertEquals(PaintingStyle.DEFAULT, painting.state.style());
-        assertEquals(List.of(new Packets.PaintingEdited(5, painting.block, visible.artwork(), PaintingStyle.DEFAULT)), bob.received);
+        assertEquals(List.of(new Packets.PaintingEdited(5, painting.block, painting.state.data())), bob.received);
         assertEquals("no_space", bob.errors.get(bob.errors.size() - 1));
 
         painting.others.clear();
@@ -781,7 +783,7 @@ class ServerTest {
         player.say(new Packets.EditPainting(1, 1, painting.block, Optional.empty(), wanted, false));
         assertEquals(wanted, painting.state.style());
         assertEquals(new GridPos(-1, 0, 0), painting.block);
-        assertEquals(new Packets.PaintingEdited(1, painting.block, Artwork.BLANK, wanted), player.find(Packets.PaintingEdited.class));
+        assertEquals(new Packets.PaintingEdited(1, painting.block, painting.state.data()), player.find(Packets.PaintingEdited.class));
 
         // 2. There is no space between two paintings, but above them
         painting.addOther(-1, 0, 1, 1);
@@ -1032,7 +1034,7 @@ class ServerTest {
         player.say(new Packets.EditPainting(1, 1, painting.block, Optional.empty(), before.withFilter(filter), false));
         boolean packet = !painting.state.style().equals(before);
         // The client always has to know what the painting looks like
-        assertEquals(painting.state.style(), player.find(Packets.PaintingEdited.class).style());
+        assertEquals(painting.state.style(), player.find(Packets.PaintingEdited.class).data().style());
 
         // 3. The wand
         before = painting.state.style();
@@ -1512,9 +1514,9 @@ class ServerTest {
         painting.state = painting.state.withData(painting.state.data().withPicture(copy));
         bob.paintings.put(1, painting);
         bob.visible.add(copy.artwork().hash());
-        bob.say(new Packets.Report(Optional.empty(), 1, "stolen"));
+        bob.say(new Packets.Report(Optional.empty(), 1, copy.artwork().hash(), "stolen"));
         assertEquals(1, server.moderation().openCases() - 2);
-        bob.say(new Packets.Report(Optional.empty(), 5, "no painting"));
+        bob.say(new Packets.Report(Optional.empty(), 5, copy.artwork().hash(), "no painting"));
         assertEquals("picture_gone", bob.received.stream().filter(Packets.ReportResult.class::isInstance).map(Packets.ReportResult.class::cast)
                 .reduce((a, b) -> b).orElseThrow().error());
 
@@ -1539,6 +1541,144 @@ class ServerTest {
     }
 
     /**
+     * Helper to choose images that the painting already shows
+     */
+    private static List<Packets.SlideChoice> known(GalleryEntry... entries) {
+        return Arrays.stream(entries).map(entry -> new Packets.SlideChoice(entry.artwork().hash(), Optional.empty())).toList();
+    }
+
+    /**
+     * Helper to choose pictures of the gallery
+     */
+    private static List<Packets.SlideChoice> added(GalleryEntry... entries) {
+        return Arrays.stream(entries).map(entry -> new Packets.SlideChoice(entry.artwork().hash(), Optional.of(entry.id()))).toList();
+    }
+
+    /**
+     * Change a slideshow in all possible ways, and in some that are not allowed
+     */
+    @Test
+    void slideshowsCanBeEdited() {
+        Player alice = new Player("Alice");
+        Player bob = new Player("Bob");
+        GalleryEntry first = addPicture("first", alice, 1, false);
+        GalleryEntry second = addPicture("second", alice, 2, false);
+        GalleryEntry secret = addPicture("secret", alice, 3, true);
+        GalleryEntry own = addPicture("own", bob, 4, true);
+        Painting painting = new Painting();
+        bob.own(1, painting);
+        bob.use(1, first);
+
+        // 1. Nothing works without the upgrade, but the client always gets an answer
+        bob.received.clear();
+        bob.say(new Packets.EditSlides(3, 1, added(first, second), Slideshow.Mode.PULSE, 40));
+        assertEquals(List.of("slideshow_needed"), bob.errors);
+        assertEquals(List.of(new Packets.PaintingEdited(3, painting.block, painting.state.data())), bob.received);
+        assertEquals(1, painting.state.data().slideCount());
+
+        // 2. Pictures that the player can not see are left out
+        painting.state = painting.state.withData(painting.state.data().withUpgrade(PaintingData.Upgrade.SLIDESHOW));
+        bob.say(new Packets.EditSlides(4, 1, added(first, second, secret, own), Slideshow.Mode.PULSE, 40));
+        assertEquals(List.of(Slide.of(first), Slide.of(second), Slide.of(own)), painting.state.data().slides());
+        assertEquals(Slideshow.Mode.PULSE, painting.state.data().slideshow().mode());
+        assertEquals(40, painting.state.data().slideshow().interval());
+        GallerySearch recent = new GallerySearch("", GallerySearch.Tab.RECENT, GallerySearch.Sort.NEWEST, "");
+        assertEquals(Set.of("first", "second", "own"), new HashSet<>(bob.search(recent)));
+
+        // 3. Everyone who may edit it can move the images around, also if they could not add them
+        server.gallery().put(second.withHidden(true));
+        bob.say(new Packets.EditSlides(5, 1, known(own, second, first, second, secret), Slideshow.Mode.SIGNAL, 1));
+        assertEquals(List.of(Slide.of(own), Slide.of(second), Slide.of(first), Slide.of(second)), painting.state.data().slides());
+        assertEquals(own.artwork(), painting.state.artwork());
+
+        // 4. One image always stays
+        PaintingState before = painting.state;
+        for (List<Packets.SlideChoice> choices : List.of(known(), known(secret), added(secret))) {
+            bob.say(new Packets.EditSlides(6, 1, choices, Slideshow.Mode.TIMER, 1));
+        }
+        assertEquals(before, painting.state);
+        assertEquals(List.of("slideshow_needed", "picture_gone", "picture_gone", "picture_gone"), bob.errors);
+
+        // 5. Other players and protected land
+        alice.paintings.put(1, painting);
+        alice.say(new Packets.EditSlides(7, 1, added(first), Slideshow.Mode.TIMER, 1));
+        assertEquals(List.of("not_owner"), alice.errors);
+        painting.claimed = true;
+        bob.say(new Packets.EditSlides(8, 1, added(first), Slideshow.Mode.TIMER, 1));
+        assertEquals("protected", bob.errors.get(4));
+        painting.claimed = false;
+        painting.editable = false;
+        bob.say(new Packets.EditSlides(9, 1, added(first), Slideshow.Mode.TIMER, 1));
+        assertEquals(before, painting.state);
+        painting.editable = true;
+
+        // 6. Choosing another picture in the gallery only replaces the first one
+        bob.use(1, first);
+        assertEquals(List.of(Slide.of(first), Slide.of(second), Slide.of(first), Slide.of(second)), painting.state.data().slides());
+
+        // 7. Too many packets
+        int changes = 0;
+        for (int i = 0; i < 200; i++) {
+            PaintingState last = painting.state;
+            bob.say(new Packets.EditSlides(i, 1, known(first), Slideshow.Mode.TIMER, i + 1));
+            bob.say(new Packets.EditSlides(i, 1, known(first), Slideshow.Mode.PULSE, i + 1));
+            changes += last.equals(painting.state) ? 0 : 1;
+        }
+        assertTrue(changes < 30, changes + " changes at once");
+    }
+
+    /**
+     * The wand can only copy a slideshow to a painting with the same upgrade
+     */
+    @Test
+    void wandsCopySlideshows() {
+        Player alice = new Player("Alice");
+        List<Slide> slides = List.of(Slide.of(addPicture("a", alice, 1, false)), Slide.of(addPicture("b", alice, 2, false)));
+        Painting source = new Painting();
+        Painting target = new Painting();
+        source.state = source.state.withData(source.state.data().withUpgrade(PaintingData.Upgrade.SLIDESHOW).withSlides(slides, Slideshow.Mode.SIGNAL, 9));
+        alice.own(1, source);
+        alice.own(2, target);
+        Wand wand = server.useWand(alice, 1, wand(Wand.Mode.COPY));
+        assertTrue(wand.hasCopied());
+
+        PaintingState before = target.state;
+        assertEquals(wand, server.useWand(alice, 2, wand));
+        assertEquals(before, target.state);
+        assertEquals(List.of("slideshow_needed"), alice.errors);
+
+        target.state = target.state.withData(target.state.data().withUpgrade(PaintingData.Upgrade.SLIDESHOW));
+        server.useWand(alice, 2, wand);
+        assertEquals(slides, target.state.data().slides());
+        assertEquals(source.state.data().slideshow(), target.state.data().slideshow());
+    }
+
+    /**
+     * A player can report each image of a slideshow, but not any other one
+     */
+    @Test
+    void slidesCanBeReported() {
+        Player alice = new Player("Alice");
+        Player bob = new Player("Bob");
+        Player moderator = new Player("Admin");
+        moderator.level = 2;
+        GalleryEntry first = addPicture("first", alice, 1, false);
+        GalleryEntry second = addPicture("second", alice, 2, true);
+        GalleryEntry other = addPicture("other", alice, 3, true);
+        Painting painting = new Painting();
+        alice.own(1, painting);
+        painting.state = painting.state.withData(painting.state.data().withUpgrade(PaintingData.Upgrade.SLIDESHOW)
+                .withSlides(List.of(Slide.of(first), Slide.of(second)), Slideshow.Mode.TIMER, 20));
+        bob.paintings.put(1, painting);
+        bob.visible.addAll(List.of(first.artwork().hash(), second.artwork().hash()));
+
+        bob.say(new Packets.Report(Optional.empty(), 1, other.artwork().hash(), "not here"));
+        assertEquals(0, server.moderation().openCases());
+        bob.say(new Packets.Report(Optional.empty(), 1, second.artwork().hash(), "wrong"));
+        assertEquals(Optional.of(second), moderator.review(Packets.ReviewPage.Tab.REPORTED).entry());
+    }
+
+    /**
      * Nobody can fill the disk or the menu of the moderators with reports
      */
     @Test
@@ -1555,7 +1695,7 @@ class ServerTest {
         int answers = 0;
         bob.received.clear();
         for (int i = 0; i < 100; i++) {
-            bob.say(new Packets.Report(Optional.of(popular.id()), 0, "wrong"));
+            bob.say(new Packets.Report(Optional.of(popular.id()), 0, "", "wrong"));
             answers += bob.find(Packets.ReportResult.class).error().equals("too_fast") ? 0 : 1;
             bob.received.clear();
         }

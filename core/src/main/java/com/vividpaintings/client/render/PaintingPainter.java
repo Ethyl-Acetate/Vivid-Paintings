@@ -3,6 +3,7 @@
 package com.vividpaintings.client.render;
 
 import com.vividpaintings.Config;
+import com.vividpaintings.client.ClientPainting;
 import com.vividpaintings.client.MuteList;
 import com.vividpaintings.client.tile.AtlasTexture;
 import com.vividpaintings.client.tile.ClientImage;
@@ -16,6 +17,7 @@ import com.vividpaintings.painting.PaintingShape;
 import com.vividpaintings.painting.PaintingState;
 import com.vividpaintings.painting.PaintingStyle;
 import com.vividpaintings.painting.Side;
+import com.vividpaintings.painting.Slide;
 import org.joml.Matrix3d;
 import org.joml.Vector3d;
 
@@ -37,8 +39,14 @@ public final class PaintingPainter {
     private static final double FRAME_DEPTH = 1 / 32.0;
 
     // Loading order, tiles that cover a big area go first so there is always something to show
-    private static final double PRIORITY_ROOT = -1000;
+    static final double PRIORITY_ROOT = -1000;
     private static final double PRIORITY_PARENT = 1000;
+
+    // Tiles of a slideshow are needed again and again, so the ones of all other paintings go first
+    private static final double PRIORITY_SLIDES = 500;
+
+    // Images that are not visible yet have to wait for everything else
+    static final double PRIORITY_PRELOAD = 1.0E6;
 
     private final Side right;
     private final Side up;
@@ -46,6 +54,7 @@ public final class PaintingPainter {
     private final Viewer viewer;
     private final Target target;
     private final boolean shaderPack;
+    private final double priority; // Added to the distance of each tile
 
     // Set for each painting
     private PaintingLayout layout;
@@ -106,22 +115,28 @@ public final class PaintingPainter {
         this.viewer = viewer;
         this.target = target;
         this.shaderPack = target.usesShaderPack();
+        this.priority = state.data().slideCount() > 1 ? PRIORITY_SLIDES : 0;
     }
 
     /**
      * Draw a painting
      */
-    public static void draw(PaintingState state, Viewer viewer, Target target) {
-        new PaintingPainter(state, viewer, target).draw(state.artwork(), state.style(), MuteList.get().isMuted(state.data()));
+    public static void draw(ClientPainting painting, Viewer viewer, Target target) {
+        PaintingState state = painting.state();
+        Slide slide = painting.slides().update(painting);
+        // The first image decides about the size of the painting, also while another one is visible
+        PaintingLayout layout = PaintingLayout.of(state.artwork(), state.style());
+        new PaintingPainter(state, viewer, target).draw(slide.artwork(), state.style(), layout.withImage(slide.artwork(), state.style()),
+                MuteList.get().isMuted(slide));
     }
 
     /**
      * A helper function to draw everything
      * @param muted Whether the player does not want to see the image. Then there is only an empty canvas with the same size
      */
-    private void draw(Artwork artwork, PaintingStyle style, boolean muted) {
+    private void draw(Artwork artwork, PaintingStyle style, PaintingLayout newLayout, boolean muted) {
         // 1. Find out which parts the painting consists of
-        layout = PaintingLayout.of(artwork, style);
+        layout = newLayout;
         ClientImage image = artwork.isBlank() || muted ? null : ClientImages.get().use(artwork);
         boolean loaded = image != null && image.finestLevel() >= 0;
         boolean covered = loaded && !artwork.alpha() && layout.isCovered();
@@ -212,13 +227,13 @@ public final class PaintingPainter {
             double distance = view.position().distance((tx + 0.5) * span * area.blocksWide() / area.width(),
                     (ty + 0.5) * span * area.blocksHigh() / area.height(), 0);
 
-            Tile tile = images.tiles().get(image, level, tx, ty, distance, images.frame());
+            Tile tile = images.tiles().get(image, level, tx, ty, priority + distance, images.frame());
             if (tile != null) {
                 parts.add(new Part(tile, level, tx, ty));
             }
             // Also load the next coarser tile, so nothing gets blurry for a moment when walking away
             if (level < Pyramid.topLevel(artwork.width(), artwork.height())) {
-                images.tiles().want(image, level + 1, tx >> 1, ty >> 1, PRIORITY_PARENT + distance, images.frame());
+                images.tiles().want(image, level + 1, tx >> 1, ty >> 1, PRIORITY_PARENT + priority + distance, images.frame());
             }
         });
         if (!sharp) {

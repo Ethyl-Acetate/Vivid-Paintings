@@ -48,6 +48,7 @@ public final class Config {
         public double megabytesPerSecondPerPlayer = 4;
         public double megabytesPerSecondTotal = 20;
         public int maxAvoidBlocks = 2; // How far a painting is moved to find enough space for a new size
+        public int minSlideTicks = 5; // The shortest time between two images of a slideshow, in game ticks
 
         /**
          * Get the limits for a single image

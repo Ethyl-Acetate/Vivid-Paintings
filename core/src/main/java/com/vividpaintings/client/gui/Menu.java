@@ -12,6 +12,10 @@ public abstract class Menu {
     private final Text title;
     protected final ClientPainting painting; // Null if the menu does not need one
 
+    // Gets every picture that the player chooses for a slideshow, null if it replaces the image of the painting instead.
+    // All menus that are opened from this one get the same value
+    protected StyleEditor slides;
+
     // Set as soon as the menu is visible
     protected MenuHost host;
     protected int width;
@@ -49,6 +53,9 @@ public abstract class Menu {
         if (painting != null && painting.isGone()) {
             close();
         }
+        if (slides != null) {
+            slides.tick();
+        }
     }
 
     /**
@@ -84,6 +91,9 @@ public abstract class Menu {
      * Handle the answer of the server to a change of the painting
      */
     public void edited(Packets.PaintingEdited result) {
+        if (slides != null && slides.receive(result)) {
+            host.rebuild();
+        }
     }
 
     /**
@@ -110,14 +120,30 @@ public abstract class Menu {
      * Has to be called after the menu disappeared for any reason
      */
     public void closed() {
+        // Do not lose the last picture
+        if (slides != null) {
+            slides.finish();
+        }
     }
 
     /**
      * Open another menu
      * @param menu The menu, null to go back to the game
      */
-    protected static void open(Menu menu) {
+    protected void open(Menu menu) {
+        if (menu != null) {
+            menu.slides = slides;
+        }
         PaintingClient.platform().open(menu);
+    }
+
+    /**
+     * Go back to the list of images after choosing pictures for a slideshow
+     */
+    protected void openSlides() {
+        StyleEditor editor = slides;
+        slides = null;
+        open(new SlideMenu(editor));
     }
 
     protected boolean isOpen() {
@@ -126,9 +152,20 @@ public abstract class Menu {
 
     /**
      * Show a picture of the gallery on the painting, and let the player change how it looks
+     * <br>If the player is choosing pictures for a slideshow, it is added there and they can choose more of them
      * @param sizeChosen Whether the player has just chosen the size of this picture
      */
     protected void use(GalleryEntry entry, boolean sizeChosen) {
+        if (slides != null) {
+            slides.addSlide(entry);
+            if (slides.isFull()) {
+                openSlides();
+            } else {
+                open(new GalleryMenu(painting));
+            }
+            return;
+        }
+
         StyleEditor editor = new StyleEditor(painting);
         editor.use(entry, sizeChosen);
         open(new StyleMenu(editor));

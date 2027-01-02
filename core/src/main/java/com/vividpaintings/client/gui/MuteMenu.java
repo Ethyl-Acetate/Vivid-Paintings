@@ -4,7 +4,7 @@ package com.vividpaintings.client.gui;
 import com.vividpaintings.client.ClientPainting;
 import com.vividpaintings.client.MuteList;
 import com.vividpaintings.client.PaintingClient;
-import com.vividpaintings.painting.PaintingData;
+import com.vividpaintings.painting.Slide;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -18,6 +18,7 @@ public class MuteMenu extends Menu {
     private static final int BUTTON = 70;
 
     private final boolean fromGallery;
+    private final Slide slide; // What the painting showed when this menu was opened, as a slideshow goes on in the meantime
     private List<Row> rows;
     private int first; // The first visible row
     private int listTop;
@@ -37,6 +38,7 @@ public class MuteMenu extends Menu {
     public MuteMenu(ClientPainting painting, boolean fromGallery) {
         super(Text.of("mute"), painting);
         this.fromGallery = fromGallery;
+        this.slide = painting == null ? null : painting.slides().visible(painting);
     }
 
     /**
@@ -57,7 +59,7 @@ public class MuteMenu extends Menu {
         listTop = 50;
 
         // 2. The painting the player looks at
-        if (painting != null && !painting.state().artwork().isBlank()) {
+        if (slide != null && !slide.artwork().isBlank()) {
             addPainting(list, left, listTop, (total - 8) / 3);
             listTop += 28;
         }
@@ -86,27 +88,26 @@ public class MuteMenu extends Menu {
      * A helper function to add the buttons for the painting the player looks at
      */
     private void addPainting(MuteList list, int left, int y, int buttonWidth) {
-        PaintingData data = painting.state().data();
         // We do not know the name of the image, but this should be enough to recognize it
-        String name = (data.uploaderName() + " " + data.artwork().width() + "x" + data.artwork().height()).trim();
-        boolean imageMuted = list.hasImage(data.artwork());
+        String name = (slide.uploaderName() + " " + slide.artwork().width() + "x" + slide.artwork().height()).trim();
+        boolean imageMuted = list.hasImage(slide.artwork());
         host.button(left, y, buttonWidth, Text.of(imageMuted ? "unmute_image" : "mute_image"), () -> {
-            list.setImage(data.artwork().hash(), name, !imageMuted);
+            list.setImage(slide.artwork().hash(), name, !imageMuted);
             host.rebuild();
         }).setHint(Text.of("mute_image_hint"));
 
         // It is not possible to mute yourself, and very old paintings do not know who uploaded their image
-        boolean uploaderMuted = list.hasUploader(data.uploader());
-        boolean possible = !data.uploader().equals(PaintingData.NOBODY) && !data.uploader().equals(PaintingClient.platform().playerId());
+        boolean uploaderMuted = list.hasUploader(slide.uploader());
+        boolean possible = !slide.uploader().equals(Slide.NOBODY) && !slide.uploader().equals(PaintingClient.platform().playerId());
         host.button(left + buttonWidth + 4, y, buttonWidth, Text.of(uploaderMuted ? "unmute_uploader" : "mute_uploader"), () -> {
-            list.setUploader(data.uploader(), data.uploaderName(), !uploaderMuted);
+            list.setUploader(slide.uploader(), slide.uploaderName(), !uploaderMuted);
             host.rebuild();
-        }).setHint(possible ? Text.of("mute_uploader_hint", data.uploaderName()) : Text.of("mute_uploader_impossible"))
+        }).setHint(possible ? Text.of("mute_uploader_hint", slide.uploaderName()) : Text.of("mute_uploader_impossible"))
                 .setEnabled(possible || uploaderMuted);
 
         // Muting only helps this player, so also offer to do something for everyone
-        host.button(left + 2 * (buttonWidth + 4), y, buttonWidth, Text.of("report"), () -> open(new ReportMenu(this, painting, null)))
-                .setHint(Text.of("report_hint")).setEnabled(!data.uploader().equals(PaintingClient.platform().playerId()));
+        host.button(left + 2 * (buttonWidth + 4), y, buttonWidth, Text.of("report"), () -> open(new ReportMenu(this, painting, slide)))
+                .setHint(Text.of("report_hint")).setEnabled(!slide.uploader().equals(PaintingClient.platform().playerId()));
     }
 
     /**

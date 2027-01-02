@@ -3,6 +3,7 @@ package com.vividpaintings.selftest;
 
 import com.vividpaintings.Config;
 import com.vividpaintings.Content;
+import com.vividpaintings.VividPaintings;
 import com.vividpaintings.entity.BigPaintings;
 import com.vividpaintings.entity.PaintingEntity;
 import com.vividpaintings.entity.PaintingItem;
@@ -18,17 +19,21 @@ import com.vividpaintings.painting.GalleryEntry;
 import com.vividpaintings.painting.GallerySearch;
 import com.vividpaintings.painting.PaintingData;
 import com.vividpaintings.painting.PaintingStyle;
+import com.vividpaintings.painting.Slide;
+import com.vividpaintings.painting.Slideshow;
 import com.vividpaintings.painting.Wand;
 import com.vividpaintings.server.GameServer;
 import com.vividpaintings.server.GameUser;
 import com.vividpaintings.server.PaintingServer;
 import com.vividpaintings.server.ServerCommands;
+import com.vividpaintings.server.SlideSwitch;
 import net.minecraft.commands.CommandSource;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTestGenerator;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.gametest.framework.GameTestSequence;
 import net.minecraft.gametest.framework.TestFunction;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
@@ -48,7 +53,15 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.ButtonBlock;
+import net.minecraft.world.level.block.ComparatorBlock;
+import net.minecraft.world.level.block.ComposterBlock;
+import net.minecraft.world.level.block.LeverBlock;
+import net.minecraft.world.level.block.ObserverBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.AttachFace;
 import net.minecraft.world.level.entity.EntityTypeTest;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
@@ -71,7 +84,10 @@ public final class ServerGameTest {
     private static final int SIZE = 64;
 
     // The longest time the test can take, in ticks
-    private static final int TIMEOUT = 400;
+    private static final int TIMEOUT = 600;
+
+    // Enough time for a slideshow to notice a signal and to switch to another image, in ticks
+    private static final int WAIT = 10;
 
     /**
      * Get all tests, called by the game
@@ -88,7 +104,8 @@ public final class ServerGameTest {
                 new TestFunction("vividpaintings_crafting", "vividpaintings.crafting", "vividpaintings_selftest:empty", TIMEOUT, 0, true, ServerGameTest::crafting),
                 new TestFunction("vividpaintings_sturdy", "vividpaintings.sturdy", "vividpaintings_selftest:empty", TIMEOUT, 0, true, ServerGameTest::sturdy),
                 new TestFunction("vividpaintings_wand", "vividpaintings.wand", "vividpaintings_selftest:empty", TIMEOUT, 0, true, ServerGameTest::wand),
-                new TestFunction("vividpaintings_moderation", "vividpaintings.moderation", "vividpaintings_selftest:empty", TIMEOUT, 0, true, ServerGameTest::moderation));
+                new TestFunction("vividpaintings_moderation", "vividpaintings.moderation", "vividpaintings_selftest:empty", TIMEOUT, 0, true, ServerGameTest::moderation),
+                new TestFunction("vividpaintings_slides", "vividpaintings.slides", "vividpaintings_selftest:empty", TIMEOUT, 0, true, ServerGameTest::slides));
     }
 
     private static void play(GameTestHelper helper) {
@@ -338,7 +355,16 @@ public final class ServerGameTest {
             helper.assertTrue(craft(helper, player, wrong, null).isEmpty(), "There is a result for " + wrong);
         }
 
-        // 4. The wand
+        // 4. A slideshow can only be copied to a painting with the same upgrade
+        PaintingData slideshow = slideshow(Slideshow.MAX_SLIDES, Slideshow.Mode.SIGNAL);
+        ItemStack original = PaintingItem.stackOf(slideshow);
+        ItemStack first = craft(helper, player, List.of(new ItemStack(Items.QUARTZ), blank, new ItemStack(Items.REDSTONE_TORCH)), List.of());
+        helper.assertTrue(PaintingItem.dataOf(first).equals(PaintingData.DEFAULT.withUpgrade(PaintingData.Upgrade.SLIDESHOW)), "Wrong result with a redstone torch");
+        helper.assertTrue(craft(helper, player, List.of(original, blank), null).isEmpty(), "A slideshow can be copied without the upgrade");
+        ItemStack copied = craft(helper, player, List.of(original, first), List.of(original));
+        helper.assertTrue(ItemStack.matches(copied, original), "Wrong copy of a slideshow");
+
+        // 5. The wand
         helper.assertTrue(craft(helper, player, List.of(new ItemStack(Items.STICK), blank), List.of()).is(Content.wandItem()), "The wand can not be crafted");
         leave(player);
         helper.succeed();
@@ -529,7 +555,7 @@ public final class ServerGameTest {
             helper.assertTrue(painting.state().artwork().equals(artwork), "The image can not be used after the review");
 
             // 5. Report the painting
-            send(guest, new Packets.Report(Optional.empty(), painting.getId(), "I do not like it"));
+            send(guest, new Packets.Report(Optional.empty(), painting.getId(), painting.state().artwork().hash(), "I do not like it"));
             helper.assertTrue(server.moderation().openCases() == 1, "The report did not arrive");
             for (Packets.GalleryEdit.Action action : Packets.GalleryEdit.Action.values()) {
                 send(guest, new Packets.GalleryEdit(entry.id(), action));
@@ -562,6 +588,159 @@ public final class ServerGameTest {
             painting.discard();
             List.of(uploader, guest, admin).forEach(ServerGameTest::leave);
         }).thenSucceed();
+    }
+
+    /**
+     * Switch the images of a slideshow with many kinds of redstone components
+     */
+    private static void slides(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ServerPlayer player = helper.makeMockServerPlayerInLevel();
+        // 1. A painting that is three blocks wide, everything else is built behind its wall
+        BlockPos pos = helper.absolutePos(new BlockPos(2, 40, 2));
+        BlockPos wall = pos.north();
+        BlockPos behind = wall.north();
+        PaintingEntity painting = hangUp(helper, pos, player);
+        for (int x = -1; x <= 4; x++) {
+            level.setBlockAndUpdate(wall.east(x), Blocks.STONE.defaultBlockState());
+        }
+        level.setBlockAndUpdate(behind.below(), Blocks.STONE.defaultBlockState());
+        painting.setState(painting.state().withData(slideshow(4, Slideshow.Mode.PULSE)));
+        BlockState lever = Blocks.LEVER.defaultBlockState().setValue(LeverBlock.FACE, AttachFace.WALL).setValue(LeverBlock.FACING, Direction.NORTH);
+        BlockState button = Blocks.STONE_BUTTON.defaultBlockState().setValue(ButtonBlock.FACE, AttachFace.WALL).setValue(ButtonBlock.FACING, Direction.NORTH);
+        BlockState observer = Blocks.OBSERVER.defaultBlockState().setValue(ObserverBlock.FACING, Direction.NORTH);
+        BlockState comparator = Blocks.COMPARATOR.defaultBlockState().setValue(ComparatorBlock.FACING, Direction.NORTH);
+        List<Long> changes = new ArrayList<>();
+        int[] last = new int[1];
+        helper.onEachTick(() -> {
+            if (painting.slide() != last[0]) {
+                last[0] = painting.slide();
+                changes.add(level.getGameTime());
+            }
+        });
+
+        GameTestSequence sequence = helper.startSequence();
+        sequence.thenExecuteAfter(WAIT, () -> {
+            // 2. A lever at the very end of the painting, only switching it on counts
+            expectSlide(helper, painting, 0, "without any signal");
+            level.setBlockAndUpdate(behind.east(), lever.setValue(LeverBlock.POWERED, true));
+        }).thenExecuteAfter(3 * WAIT, () -> {
+            expectSlide(helper, painting, 1, "after using a lever");
+            level.setBlockAndUpdate(behind.east(), lever);
+        }).thenExecuteAfter(WAIT, () -> {
+            expectSlide(helper, painting, 1, "after switching the lever off");
+            level.removeBlock(behind.east(), false);
+            // This one is too far away
+            level.setBlockAndUpdate(behind.east(4), lever.setValue(LeverBlock.POWERED, true));
+        }).thenExecuteAfter(WAIT, () -> {
+            expectSlide(helper, painting, 1, "after using a lever next to the painting");
+            level.removeBlock(behind.east(4), false);
+
+            // 3. A button that someone really pressed
+            level.setBlockAndUpdate(behind, button);
+            ((ButtonBlock) button.getBlock()).press(button, level, behind, player);
+        }).thenExecuteAfter(3 * WAIT, () -> {
+            expectSlide(helper, painting, 2, "after pressing a button");
+
+            // 4. The pulse of an observer is as short as possible
+            level.setBlockAndUpdate(behind, observer);
+        });
+        for (int i = 0; i < 6; i++) {
+            int expected = (3 + i) % 4;
+            BlockState observed = (i % 2 == 0 ? Blocks.STONE : Blocks.DIRT).defaultBlockState();
+            sequence.thenExecuteAfter(WAIT, () -> level.setBlockAndUpdate(behind.north(), observed))
+                    .thenExecuteAfter(WAIT, () -> expectSlide(helper, painting, expected, "after a pulse of an observer"));
+        }
+        sequence.thenExecute(() -> {
+            // 5. The painting continues at the same place after the world was closed
+            CompoundTag tag = painting.saveWithoutId(new CompoundTag());
+            PaintingEntity loaded = new PaintingEntity(level, BlockPos.ZERO, Direction.NORTH, Direction.UP);
+            loaded.load(tag);
+            helper.assertTrue(painting.slide() == 0 && loaded.slide() == 0, "Another image is visible after loading");
+            tag.putInt(SlideSwitch.KEY, 2);
+            loaded.load(tag);
+            helper.assertTrue(loaded.slide() == 2 && loaded.state().equals(painting.state()), "The image was not saved");
+
+            // 6. Two observers that look at each other are the fastest clock that is easy to build
+            changes.clear();
+            level.setBlockAndUpdate(behind.north(), observer.setValue(ObserverBlock.FACING, Direction.SOUTH));
+        }).thenExecuteAfter(100, () -> {
+            helper.assertTrue(changes.size() >= 10, "The clock only changed the image " + changes.size() + " times");
+            for (int i = 1; i < changes.size(); i++) {
+                long ticks = changes.get(i) - changes.get(i - 1);
+                helper.assertTrue(ticks >= Config.server().minSlideTicks, "The image changed after " + ticks + " ticks");
+            }
+
+            // 7. The strength of a signal, a composter tells how full it is
+            level.setBlockAndUpdate(behind.north(), Blocks.COMPOSTER.defaultBlockState());
+            level.setBlockAndUpdate(behind, comparator);
+            painting.setState(painting.state().withData(slideshow(Slideshow.MAX_SLIDES, Slideshow.Mode.SIGNAL)));
+        });
+        for (int filled : new int[]{0, 3, 8, 1}) {
+            sequence.thenExecute(() -> level.setBlockAndUpdate(behind.north(), Blocks.COMPOSTER.defaultBlockState().setValue(ComposterBlock.LEVEL, filled)))
+                    .thenExecuteAfter(2 * WAIT, () -> expectSlide(helper, painting, filled, "with a comparator"));
+        }
+        sequence.thenExecute(() -> {
+            // 8. The wall itself can be the source
+            level.removeBlock(behind, false);
+            level.setBlockAndUpdate(wall.west(), Blocks.REDSTONE_BLOCK.defaultBlockState());
+        }).thenExecuteAfter(WAIT, () -> {
+            expectSlide(helper, painting, 15, "on a block of redstone");
+            level.setBlockAndUpdate(wall.west(), Blocks.STONE.defaultBlockState());
+            level.setBlockAndUpdate(wall.below(), Blocks.REDSTONE_TORCH.defaultBlockState());
+        }).thenExecuteAfter(WAIT, () -> {
+            expectSlide(helper, painting, 15, "with a redstone torch below the wall");
+
+            // 9. A timer does not need the server at all
+            changes.clear();
+            painting.setState(painting.state().withData(slideshow(4, Slideshow.Mode.TIMER)));
+            Config.server().minSlideTicks = 7;
+        }).thenExecuteAfter(3 * WAIT, () -> {
+            helper.assertTrue(changes.isEmpty() && !painting.saveWithoutId(new CompoundTag()).contains(SlideSwitch.KEY), "The server switches a timer");
+            helper.assertTrue(painting.fastestSlides() == 7, "The clients do not know the new limit");
+            Config.server().minSlideTicks = new Config.Server().minSlideTicks;
+
+            // 10. The biggest painting has to look at the most blocks. Use the worst case, which is a solid wall without a signal
+            level.removeBlock(wall.below(), false);
+            int side = PaintingStyle.MAX_SIZE;
+            for (BlockPos block : BlockPos.betweenClosed(wall.offset(-side, -side, -1), wall.offset(side, side, 0))) {
+                level.setBlock(block, Blocks.STONE.defaultBlockState(), Block.UPDATE_CLIENTS);
+            }
+            painting.setState(painting.state().withData(painting.state().data().withArtwork(Artwork.BLANK).withStyle(PaintingStyle.DEFAULT.withSize(side, side))));
+            int rounds = 2000;
+            long start = 0;
+            // The first half is only there to warm up
+            for (int i = 0; i < 2 * rounds; i++) {
+                if (i == rounds) {
+                    start = System.nanoTime();
+                }
+                helper.assertTrue(painting.findSignal(1) == 0, "There is a signal without a source");
+            }
+            VividPaintings.LOGGER.info("Searching for a signal behind the biggest painting takes {} microseconds", (System.nanoTime() - start) / 1000 / rounds);
+            painting.discard();
+            for (BlockPos block : BlockPos.betweenClosed(wall.offset(-side, -side, -2), wall.offset(side, side, 0))) {
+                level.setBlock(block, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
+            }
+            leave(player);
+        }).thenSucceed();
+    }
+
+    /**
+     * Helper to check which image of a slideshow is visible
+     */
+    private static void expectSlide(GameTestHelper helper, PaintingEntity painting, int expected, String situation) {
+        helper.assertTrue(painting.slide() == expected, "Image " + painting.slide() + " instead of " + expected + " is visible " + situation);
+    }
+
+    /**
+     * Helper to create a slideshow
+     */
+    private static PaintingData slideshow(int count, Slideshow.Mode mode) {
+        List<Slide> slides = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            slides.add(new Slide(new Artwork(Hash.of(new byte[i + 1]), "", 300, 100, false), Slide.NOBODY, ""));
+        }
+        return PaintingData.DEFAULT.withUpgrade(PaintingData.Upgrade.SLIDESHOW).withStyle(PaintingStyle.DEFAULT.withSize(3, 1)).withSlides(slides, mode, 20);
     }
 
     /**

@@ -1,0 +1,8 @@
+{
+  "type": "vividpaintings:upgrade",
+  "upgrade": "slideshow",
+  "materials": [
+    { "item": "minecraft:redstone_torch" },
+    { "item": "minecraft:quartz" }
+  ]
+}

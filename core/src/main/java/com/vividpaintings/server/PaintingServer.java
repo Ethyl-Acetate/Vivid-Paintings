@@ -14,6 +14,7 @@ import com.vividpaintings.painting.PaintingData;
 import com.vividpaintings.painting.PaintingShape;
 import com.vividpaintings.painting.PaintingState;
 import com.vividpaintings.painting.PaintingStyle;
+import com.vividpaintings.painting.Slide;
 import com.vividpaintings.painting.Wand;
 
 import java.io.IOException;
@@ -209,6 +210,10 @@ public final class PaintingServer {
         } else if (packet instanceof Packets.EditPainting p) {
             if (limiter.allows(RateLimiter.Kind.EDIT_PAINTING)) {
                 editPainting(user, p);
+            }
+        } else if (packet instanceof Packets.EditSlides p) {
+            if (limiter.allows(RateLimiter.Kind.EDIT_PAINTING)) {
+                editSlides(user, p);
             }
         } else if (packet instanceof Packets.GalleryEdit p) {
             if (limiter.allows(RateLimiter.Kind.EDIT_GALLERY)) {
@@ -464,7 +469,7 @@ public final class PaintingServer {
         WorldPainting painting = user.findPainting(edit.entity());
         if (painting == null || !painting.isEditable()) return;
         if (!checkEdit(user, painting.state().data())) {
-            answer(user, edit, painting);
+            answer(user, edit.id(), painting);
             return;
         }
 
@@ -475,7 +480,7 @@ public final class PaintingServer {
         }
         if (!painting.isAllowedByOtherMods()) {
             user.showError("protected");
-            answer(user, edit, painting);
+            answer(user, edit.id(), painting);
             return;
         }
 
@@ -485,7 +490,7 @@ public final class PaintingServer {
         long offsetY = edit.style().offsetY() + painting.block().distanceTo(edit.block(), previous.top()) * PaintingStyle.STEPS;
         if (Math.max(Math.abs(offsetX), Math.abs(offsetY)) > MAX_MOVE) {
             user.showError("too_far");
-            answer(user, edit, painting);
+            answer(user, edit.id(), painting);
             return;
         }
 
@@ -504,7 +509,61 @@ public final class PaintingServer {
         if (entry != null && painting.state().artwork().equals(entry.artwork())) {
             lists.use(user.id(), entry.id());
         }
-        answer(user, edit, painting);
+        answer(user, edit.id(), painting);
+    }
+
+    /**
+     * A helper function to change the images of a slideshow and when to switch between them
+     * <br>The player always gets an answer with the result, like after `editPainting`
+     */
+    private void editSlides(User user, Packets.EditSlides edit) {
+        WorldPainting painting = user.findPainting(edit.entity());
+        if (painting == null || !painting.isEditable()) return;
+
+        String error = changeSlides(user, painting, edit);
+        if (error != null) {
+            user.showError(error);
+        }
+        answer(user, edit.id(), painting);
+    }
+
+    /**
+     * A helper function to do what `editSlides` needs
+     * @return the name of the error, null if it worked or if the player already knows what is wrong
+     */
+    private String changeSlides(User user, WorldPainting painting, Packets.EditSlides edit) {
+        // 1. Check whether the player may do this
+        PaintingState state = painting.state();
+        PaintingData data = state.data();
+        if (!checkEdit(user, data)) return null;
+        if (!data.has(PaintingData.Upgrade.SLIDESHOW)) return "slideshow_needed";
+        if (!painting.isAllowedByOtherMods()) return "protected";
+
+        // 2. Find the images. The ones that are already there can stay, even if their picture was hidden in the meantime
+        List<Slide> slides = new ArrayList<>();
+        List<GalleryEntry> added = new ArrayList<>();
+        for (Packets.SlideChoice choice : edit.slides()) {
+            Slide slide = data.findSlide(choice.image());
+            GalleryEntry entry = slide != null ? null : choice.entry().map(gallery::get).orElse(null);
+            if (entry != null && canUse(user, entry)) {
+                slide = Slide.of(entry);
+                added.add(entry);
+            }
+            if (slide != null) {
+                slides.add(slide);
+            }
+        }
+        // A painting without any image is not a slideshow, so the last one always stays
+        if (slides.isEmpty()) return "picture_gone";
+
+        // 3. Another first image can change the shape of the painting
+        PaintingStyle style = data.style();
+        PaintingState wanted = state.withData(data.withSlides(slides, edit.mode(), edit.interval()));
+        String error = place(painting, wanted, style.offsetX(), style.offsetY(), Config.server().maxAvoidBlocks * PaintingStyle.STEPS, true);
+        if (error == null) {
+            added.forEach(entry -> lists.use(user.id(), entry.id()));
+        }
+        return error;
     }
 
     /**
@@ -582,6 +641,10 @@ public final class PaintingServer {
             user.showError("no_block");
             return wand;
         }
+        if (mode == Wand.Mode.COPY && !data.canCopy(wand.copied())) {
+            user.showError("slideshow_needed");
+            return wand;
+        }
         if (!session(user).limiter.allows(RateLimiter.Kind.EDIT_PAINTING)) {
             user.showError("too_fast");
             return wand;
@@ -606,9 +669,9 @@ public final class PaintingServer {
 
     /**
      * Helper to tell a player how a painting really looks after their change
+     * @param id The number of the change
      */
-    private static void answer(User user, Packets.EditPainting edit, WorldPainting painting) {
-        PaintingState state = painting.state();
-        user.send(Protocol.encode(new Packets.PaintingEdited(edit.id(), painting.block(), state.artwork(), state.style())));
+    private static void answer(User user, int id, WorldPainting painting) {
+        user.send(Protocol.encode(new Packets.PaintingEdited(id, painting.block(), painting.state().data())));
     }
 }

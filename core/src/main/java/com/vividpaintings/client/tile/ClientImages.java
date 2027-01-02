@@ -27,6 +27,9 @@ public final class ClientImages {
     // Previews that are requested from the server at the same time
     private static final int MAX_PREVIEW_DOWNLOADS = 8;
 
+    // Files of images that are not visible yet only load if less than this many files are on their way
+    private static final int MAX_PRELOADS = 2;
+
     // Images are closed after not being seen for this many frames
     private static final int CLOSE_AFTER_FRAMES = 1800;
 
@@ -115,14 +118,30 @@ public final class ClientImages {
      * Get an image for drawing, starts to load it if needed
      */
     public ClientImage use(Artwork artwork) {
+        ClientImage image = find(artwork);
+        image.lastUsed = frame;
+        return image;
+    }
+
+    /**
+     * Get an image that is not visible yet, but probably soon. Its preview is loaded as soon as nothing more important is missing
+     */
+    public ClientImage preload(Artwork artwork) {
+        ClientImage image = find(artwork);
+        image.lastPreloaded = frame;
+        return image;
+    }
+
+    /**
+     * A helper function to get an image, or to create it if it was not needed before
+     */
+    private ClientImage find(Artwork artwork) {
         scheduleEndOfFrame();
-        ClientImage image = images.computeIfAbsent(artwork, key -> {
+        return images.computeIfAbsent(artwork, key -> {
             ClientImage created = new ClientImage(key);
             created.checked = local.contains(key);
             return created;
         });
-        image.lastUsed = frame;
-        return image;
     }
 
     /**
@@ -160,21 +179,42 @@ public final class ClientImages {
      * A helper function to load what is needed to show anything at all
      */
     private void loadPreviews() {
+        // 1. Everything that is visible
+        boolean complete = true;
         for (ClientImage image : images.values()) {
-            if (image.lastUsed != frame) continue;
-
-            if (image.retryAt < System.currentTimeMillis()) {
-                image.retryAt = Long.MAX_VALUE;
-                image.previewState = ClientImage.State.NONE;
-                image.originalState = ClientImage.State.NONE;
+            if (image.lastUsed == frame) {
+                complete &= loadPreview(image, MAX_PREVIEW_DOWNLOADS);
             }
+        }
+        if (!complete) return;
 
-            // Small images have no preview
-            boolean full = !image.artwork.hasPreview();
-            if (state(image, full) != ClientImage.State.NONE) continue;
-            if (downloads.size() >= MAX_PREVIEW_DOWNLOADS) break;
+        // 2. Only then images that will be visible later, this way a slideshow never delays another painting
+        for (ClientImage image : images.values()) {
+            if (image.lastUsed != frame && image.lastPreloaded == frame) {
+                loadPreview(image, MAX_PRELOADS);
+            }
+        }
+    }
+
+    /**
+     * A helper function to load the preview of an image, unless it is already there
+     * @param maxDownloads Nothing happens if this many files are already on their way
+     * @return             false if we still have to wait for the preview
+     */
+    private boolean loadPreview(ClientImage image, int maxDownloads) {
+        if (image.retryAt < System.currentTimeMillis()) {
+            image.retryAt = Long.MAX_VALUE;
+            image.previewState = ClientImage.State.NONE;
+            image.originalState = ClientImage.State.NONE;
+        }
+
+        // Small images have no preview
+        boolean full = !image.artwork.hasPreview();
+        if (state(image, full) == ClientImage.State.NONE && downloads.size() < maxDownloads) {
             load(image, full);
         }
+        ClientImage.State state = state(image, full);
+        return state == ClientImage.State.READY || state == ClientImage.State.MISSING;
     }
 
     /**
@@ -433,7 +473,7 @@ public final class ClientImages {
         List<ClientImage> unused = new ArrayList<>();
         for (ClientImage image : images.values()) {
             boolean loading = image.previewState == ClientImage.State.LOADING || image.originalState == ClientImage.State.LOADING;
-            if (!loading && image.lastUsed < frame - CLOSE_AFTER_FRAMES) {
+            if (!loading && Math.max(image.lastUsed, image.lastPreloaded) < frame - CLOSE_AFTER_FRAMES) {
                 unused.add(image);
             }
         }

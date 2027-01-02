@@ -336,7 +336,7 @@ final class GalleryTest {
         test.press(GUI + "mute_image");
         test.screenshot("mute_menu");
         MuteList list = MuteList.get();
-        check("muted painting", list.isMuted(other.state().data()) && !list.isMuted(painting.state().data()) && list.hasUploader(foreign.owner()));
+        check("muted painting", list.isMuted(other.state().data().slide(0)) && !list.isMuted(painting.state().data().slide(0)) && list.hasUploader(foreign.owner()));
         test.press(GUI + "done");
         test.look(new Vec3(3.5, other.getY(), 9), 180);
         test.settle();

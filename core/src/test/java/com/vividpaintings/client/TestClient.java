@@ -4,12 +4,14 @@ package com.vividpaintings.client;
 import com.vividpaintings.client.gui.Menu;
 import com.vividpaintings.client.gui.TestHost;
 import com.vividpaintings.client.gui.Text;
+import com.vividpaintings.client.render.SlidePlayer;
 import com.vividpaintings.client.tile.AtlasTexture;
 import com.vividpaintings.network.Packets;
 import com.vividpaintings.network.Protocol;
 import com.vividpaintings.painting.Artwork;
 import com.vividpaintings.painting.GridPos;
 import com.vividpaintings.painting.Obstruction;
+import com.vividpaintings.painting.PaintingShape;
 import com.vividpaintings.painting.PaintingState;
 import com.vividpaintings.server.PaintingServer;
 import com.vividpaintings.server.Permission;
@@ -44,16 +46,113 @@ public final class TestClient implements ClientPlatform {
     private Menu menu;
     private long time;
 
+    private Painting hanging; // The painting that the server knows, null if there is none
+
     /**
-     * A painting that shows nothing yet
+     * A painting that the tests can change, the client and the server use the same one
      */
-    public record Painting(PaintingState state) implements ClientPainting {
+    public static final class Painting implements ClientPainting, WorldPainting {
+        // What the client sees can change at any time
+        public int slide;
+        public int fastestSlides = 5;
+        public long worldTime;
+
+        private final SlidePlayer slides = new SlidePlayer();
+        private PaintingState state;
+        private GridPos block = new GridPos(0, 0, 0);
+
+        public Painting(PaintingState state) {
+            this.state = state;
+        }
+
         /**
          * Constructor
          * <br>Hangs up a painting with the given image
          */
         public Painting(Artwork artwork) {
             this(PaintingState.DEFAULT.withArtwork(artwork));
+        }
+
+        @Override
+        public PaintingState state() {
+            return state;
+        }
+
+        /**
+         * Change the painting, everything is allowed
+         */
+        @Override
+        public void place(GridPos newBlock, PaintingState newState) {
+            block = newBlock;
+            state = newState;
+        }
+
+        /**
+         * There is an endless wall
+         */
+        @Override
+        public boolean isWall(GridPos wall) {
+            return true;
+        }
+
+        /**
+         * There are no other paintings
+         */
+        @Override
+        public List<PaintingShape> neighbors(PaintingShape area) {
+            return Collections.emptyList();
+        }
+
+        /**
+         * The player is always close enough
+         */
+        @Override
+        public boolean isEditable() {
+            return true;
+        }
+
+        /**
+         * There are no other mods
+         */
+        @Override
+        public boolean isAllowedByOtherMods() {
+            return true;
+        }
+
+        /**
+         * The player is always close enough
+         */
+        @Override
+        public boolean isReachable(PaintingShape shape) {
+            return true;
+        }
+
+        /**
+         * The whole land belongs to the player
+         */
+        @Override
+        public boolean isAllowedAt(GridPos place, PaintingState newState) {
+            return true;
+        }
+
+        @Override
+        public SlidePlayer slides() {
+            return slides;
+        }
+
+        @Override
+        public int slide() {
+            return slide;
+        }
+
+        @Override
+        public int fastestSlides() {
+            return fastestSlides;
+        }
+
+        @Override
+        public long worldTime() {
+            return worldTime;
         }
 
         /**
@@ -72,12 +171,9 @@ public final class TestClient implements ClientPlatform {
             return false;
         }
 
-        /**
-         * The position does not matter
-         */
         @Override
         public GridPos block() {
-            return new GridPos(0, 0, 0);
+            return block;
         }
 
         /**
@@ -204,11 +300,11 @@ public final class TestClient implements ClientPlatform {
         }
 
         /**
-         * There are no paintings in the world
+         * Get the only painting, if a test has hung it up
          */
         @Override
         public WorldPainting findPainting(int entity) {
-            return null;
+            return hanging;
         }
     };
 
@@ -241,6 +337,14 @@ public final class TestClient implements ClientPlatform {
             byte[] packet = lateResults.remove();
             tasks.add(() -> PaintingClient.receive(packet));
         }
+    }
+
+    /**
+     * Hang up a painting that belongs to the player, so the server can change it
+     */
+    public void hangUp(Painting painting) {
+        painting.state = painting.state.withData(painting.state.data().withOwner(id, "Alice"));
+        hanging = painting;
     }
 
     /**

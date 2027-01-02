@@ -58,7 +58,7 @@ public class PaintingRenderer extends EntityRenderer<PaintingEntity> {
 
         // 2. Draw the painting
         boolean glowing = painting.state().style().glow() != PaintingStyle.Glow.OFF;
-        PaintingPainter.draw(painting.state(), viewer, new BufferTarget(poses.last(), buffers, glowing ? LightTexture.FULL_BRIGHT : light));
+        PaintingPainter.draw(painting, viewer, new BufferTarget(poses.last(), buffers, glowing ? LightTexture.FULL_BRIGHT : light));
     }
 
     /**

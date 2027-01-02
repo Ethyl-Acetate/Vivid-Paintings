@@ -454,7 +454,7 @@ final class ModerationTest {
                     uploaded.fileSize(), uploaded.previewSize());
             test.onServer(() -> {
                 PaintingServer.get().gallery().put(entry);
-                test.receive(new Packets.Report(Optional.of(entry.id()), 0, "This is not a landscape at all, and it does not belong on this server"));
+                test.receive(new Packets.Report(Optional.of(entry.id()), 0, "", "This is not a landscape at all, and it does not belong on this server"));
                 return null;
             });
 

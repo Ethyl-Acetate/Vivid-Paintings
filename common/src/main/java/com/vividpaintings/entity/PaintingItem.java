@@ -105,6 +105,9 @@ public class PaintingItem extends Item {
             PaintingStyle style = data.style();
             lines.add(text("gui.pixels", data.artwork().width(), data.artwork().height()));
             lines.add(text("gui.size", style.width(), style.height()));
+            if (data.slideCount() > 1) {
+                lines.add(text("gui.image_count", data.slideCount()));
+            }
         }
         for (PaintingData.Upgrade upgrade : data.upgrades()) {
             lines.add(text("upgrade", text("upgrade." + upgrade.name().toLowerCase(Locale.ROOT))));

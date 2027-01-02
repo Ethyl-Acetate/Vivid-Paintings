@@ -25,22 +25,31 @@ public record PaintingLayout(double width, double height, double imageWidth, dou
         // Blank paintings have no shape of their own
         if (artwork.isBlank()) return new PaintingLayout(width, height, width, height, frame);
 
-        // 2. Get the shape of the image
+        // 2. Fit the image into it
+        PaintingLayout full = new PaintingLayout(width, height, width, height, frame).withImage(artwork, style);
+        PaintingStyle.Alignment alignment = style.alignment();
+        boolean shrinks = alignment == PaintingStyle.Alignment.FIT || alignment == PaintingStyle.Alignment.FILL && !hasVisibleSpace(style);
+        return shrinks ? new PaintingLayout(full.imageWidth, full.imageHeight, full.imageWidth, full.imageHeight, frame) : full;
+    }
+
+    /**
+     * Show another image on the same canvas. It never changes the size of the painting, so nothing around it can be in the way
+     * <br>If the new image has another shape, there is some empty space or a part of it is cut off, depending on its alignment
+     */
+    public PaintingLayout withImage(Artwork artwork, PaintingStyle style) {
+        if (artwork.isBlank() || style.alignment() == PaintingStyle.Alignment.STRETCH) {
+            return new PaintingLayout(width, height, width, height, frame);
+        }
+
+        // 1. Get the shape of the image
         double pixelsWide = style.isSideways() ? artwork.height() : artwork.width();
         double pixelsHigh = style.isSideways() ? artwork.width() : artwork.height();
+
+        // 2. Make it as big as possible, or as small as possible without any empty space
         double inside = Math.min(width / pixelsWide, height / pixelsHigh);
         double outside = Math.max(width / pixelsWide, height / pixelsHigh);
-
-        // 3. Fit it into the space
-        PaintingStyle.Alignment alignment = style.alignment();
-        if (alignment == PaintingStyle.Alignment.STRETCH) return new PaintingLayout(width, height, width, height, frame);
-        if (alignment == PaintingStyle.Alignment.CROP) {
-            return new PaintingLayout(width, height, pixelsWide * outside, pixelsHigh * outside, frame);
-        }
-        if (alignment == PaintingStyle.Alignment.FILL && hasVisibleSpace(style)) {
-            return new PaintingLayout(width, height, pixelsWide * inside, pixelsHigh * inside, frame);
-        }
-        return new PaintingLayout(pixelsWide * inside, pixelsHigh * inside, pixelsWide * inside, pixelsHigh * inside, frame);
+        double scale = style.alignment() == PaintingStyle.Alignment.CROP ? outside : inside;
+        return new PaintingLayout(width, height, pixelsWide * scale, pixelsHigh * scale, frame);
     }
 
     /**

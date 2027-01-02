@@ -1,6 +1,7 @@
 // `PaintingDragTest.java`: Tests that a painting follows the crosshair while it is dragged
 package com.vividpaintings.client;
 
+import com.vividpaintings.client.render.SlidePlayer;
 import com.vividpaintings.network.Packets;
 import com.vividpaintings.network.Protocol;
 import com.vividpaintings.painting.GridPos;
@@ -39,6 +40,26 @@ class PaintingDragTest {
         @Override
         public Obstruction obstruction() {
             return Obstruction.NONE;
+        }
+
+        @Override
+        public SlidePlayer slides() {
+            return new SlidePlayer();
+        }
+
+        @Override
+        public int slide() {
+            return 0;
+        }
+
+        @Override
+        public int fastestSlides() {
+            return 1;
+        }
+
+        @Override
+        public long worldTime() {
+            return 0;
         }
     }
 
@@ -124,7 +145,7 @@ class PaintingDragTest {
             // The answer contains the closest block
             int block = Math.round(step / 16F);
             PaintingStyle result = edit.style().withOffset(step - block * PaintingStyle.STEPS, 0);
-            PaintingClient.receive(Protocol.encode(new Packets.PaintingEdited(edit.id(), new GridPos(block, 0, 0), state.artwork(), result)));
+            PaintingClient.receive(Protocol.encode(new Packets.PaintingEdited(edit.id(), new GridPos(block, 0, 0), state.data().withStyle(result))));
         }
         PaintingClient.stopDrag();
     }

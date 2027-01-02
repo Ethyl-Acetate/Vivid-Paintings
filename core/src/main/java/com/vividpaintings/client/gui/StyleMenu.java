@@ -19,8 +19,11 @@ public class StyleMenu extends Menu {
     static final int INNER = PANEL - 2 * MARGIN;
 
     // Two widgets next to each other
-    private static final int HALF = INNER / 2 - 1;
-    private static final int SECOND = MARGIN + INNER - HALF;
+    static final int HALF = INNER / 2 - 1;
+    static final int SECOND = MARGIN + INNER - HALF;
+
+    // Width of three buttons next to each other
+    private static final int THIRD = (INNER - 4) / 3;
 
     private static final int ROW = 22;
 
@@ -122,8 +125,12 @@ public class StyleMenu extends Menu {
         host.checkbox(MARGIN, y, checkboxLabel("two_sided", openBack), style.twoSided(), value -> apply(editor.style().withTwoSided(value)))
                 .setHint(Text.of("two_sided_hint")).setEnabled(openBack);
 
-        host.button(MARGIN, height - 24, HALF, Text.of("gallery"), super::close);
-        host.button(SECOND, height - 24, HALF, Text.of("done"), this::close);
+        // 6. Other menus
+        boolean canSlide = painting.state().data().has(PaintingData.Upgrade.SLIDESHOW);
+        host.button(MARGIN, height - 24, THIRD, Text.of("gallery"), super::close);
+        host.button(MARGIN + THIRD + 2, height - 24, THIRD, Text.of("slides"), () -> open(new SlideMenu(editor)))
+                .setHint(Text.of(!canSlide ? "slides_locked_hint" : artwork.isBlank() ? "slides_blank_hint" : "slides_hint")).setEnabled(canSlide && !artwork.isBlank());
+        host.button(MARGIN + INNER - THIRD, height - 24, THIRD, Text.of("done"), this::close);
     }
 
     /**

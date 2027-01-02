@@ -21,7 +21,10 @@ import com.vividpaintings.painting.BannedImage;
 import com.vividpaintings.painting.GalleryEntry;
 import com.vividpaintings.painting.ImageReport;
 import com.vividpaintings.painting.PaintingData;
+import com.vividpaintings.painting.PaintingState;
 import com.vividpaintings.painting.PaintingStyle;
+import com.vividpaintings.painting.Slide;
+import com.vividpaintings.painting.Slideshow;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -177,6 +180,141 @@ class MenuLayoutTest {
             }
             client.close();
         }
+    }
+
+    /**
+     * Helper to hang up a slideshow
+     */
+    private static TestClient.Painting slideshow(int count) {
+        List<Slide> slides = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            slides.add(Slide.of(entry(i, Collections.emptyList())));
+        }
+        PaintingData data = PaintingData.DEFAULT.withUpgrade(PaintingData.Upgrade.SLIDESHOW).withSlides(slides, Slideshow.Mode.TIMER, 100);
+        return new TestClient.Painting(PaintingState.DEFAULT.withData(data));
+    }
+
+    /**
+     * Helper to get the numbers of the images that the server knows, see `entry`
+     */
+    private static List<Integer> numbers(TestClient.Painting painting) {
+        return painting.state().data().slides().stream().map(slide -> (int) slide.uploader().getLeastSignificantBits()).toList();
+    }
+
+    /**
+     * Helper to click on one of the images in the menu
+     */
+    private static void select(TestClient client, String number) {
+        client.host().widgets().stream().filter(widget -> widget.label.equals(number)).findFirst().orElseThrow(AssertionError::new).click();
+    }
+
+    /**
+     * Change a slideshow and wait until the server did it
+     */
+    @Test
+    void slideMenuFits(@TempDir Path directory) {
+        for (int[] screen : SCREENS) {
+            TestClient client = new TestClient(directory.resolve("" + screen[0]), screen[0], screen[1]);
+
+            // 1. It needs the upgrade and a first image
+            PaintingClient.openMenu(painting(entry(0, Collections.emptyList()).artwork(), PaintingStyle.DEFAULT));
+            assertFalse(client.host().find("slides").enabled());
+            client.open(new StyleMenu(new StyleEditor(painting(Artwork.BLANK, PaintingStyle.DEFAULT, PaintingData.Upgrade.SLIDESHOW))));
+            assertFalse(client.host().find("slides").enabled());
+
+            // 2. The maximum number of images
+            TestClient.Painting painting = slideshow(Slideshow.MAX_SLIDES);
+            client.hangUp(painting);
+            PaintingClient.openMenu(painting);
+            client.host().find("slides").click();
+            check(client, screen[0], screen[1]);
+            assertTrue(client.host().draw().contains("16 / 16"));
+            assertFalse(client.host().find("add_slides").enabled());
+
+            // 3. Move and remove some of them
+            select(client, "3");
+            client.host().widgets().stream().filter(widget -> widget.label.equals("\u2190")).findFirst().orElseThrow(AssertionError::new).click();
+            client.waitFor(() -> numbers(painting).subList(0, 4).equals(List.of(0, 2, 1, 3)));
+            client.host().find("remove").click();
+            client.waitFor(() -> numbers(painting).subList(0, 4).equals(List.of(0, 1, 3, 4)));
+            assertEquals(Slideshow.MAX_SLIDES - 1, painting.state().data().slideCount());
+
+            // 4. The interval is only important for the timer, and the server limits it
+            client.host().find("slide_seconds").slide(0);
+            client.waitFor(() -> painting.state().data().slideshow().interval() == painting.fastestSlides);
+            client.host().find("slide_mode.timer").click();
+            assertFalse(client.host().find("slide_seconds").enabled());
+            client.host().find("slide_mode.pulse").click();
+            client.waitFor(() -> painting.state().data().slideshow().mode() == Slideshow.Mode.SIGNAL);
+            check(client, screen[0], screen[1]);
+
+            // 5. One image always stays
+            select(client, "0");
+            for (int i = painting.state().data().slideCount(); i > 1; i--) {
+                client.host().find("remove").click();
+                check(client, screen[0], screen[1]);
+            }
+            assertFalse(client.host().find("remove").enabled());
+            client.host().find("back").click();
+            assertInstanceOf(StyleMenu.class, client.menu());
+            client.waitFor(() -> painting.state().data().slideCount() == 1);
+            client.close();
+        }
+    }
+
+    /**
+     * Choose several pictures in the gallery, every menu on the way still has to know what they are for
+     */
+    @Test
+    void slidesAreAddedFromTheGallery(@TempDir Path directory) {
+        TestClient client = new TestClient(directory, 640, 360);
+        for (int i = 0; i < 6; i++) {
+            client.server().gallery().put(entry(i, List.of("tag")).withPending(false));
+        }
+        TestClient.Painting painting = slideshow(Slideshow.MAX_SLIDES - 3);
+        client.hangUp(painting);
+        List<Slide> before = painting.state().data().slides();
+        PaintingClient.openMenu(painting);
+        client.host().find("slides").click();
+        client.host().find("add_slides").click();
+        GalleryMenu gallery = assertInstanceOf(GalleryMenu.class, client.menu());
+        client.waitFor(() -> gallery.content() != null);
+        assertTrue(client.host().draw().contains("vividpaintings.gui.choose_slides"));
+
+        // 1. With a click, the gallery stays open
+        GalleryEntry first = gallery.content().entries().get(0);
+        assertTrue(gallery.click(90, 75, true));
+        assertEquals(gallery, client.menu());
+        client.waitFor(() -> painting.state().data().slideCount() == before.size() + 1);
+
+        // 2. With the menu of a picture, after looking at another one
+        client.open(new MuteMenu(painting, true));
+        client.open(gallery);
+        gallery.click(90, 75, false);
+        client.host().find("use").click();
+        assertInstanceOf(GalleryMenu.class, client.menu());
+        client.waitFor(() -> painting.state().data().slideCount() == before.size() + 2);
+
+        // 3. Filter by a tag, then the last one goes back to the list
+        client.waitFor(() -> client.host().find("all_tags").enabled());
+        client.host().find("all_tags").click();
+        client.host().widgets().stream().filter(widget -> widget.label.equals("tag")).findFirst().orElseThrow(AssertionError::new).click();
+        GalleryMenu filtered = assertInstanceOf(GalleryMenu.class, client.menu());
+        client.waitFor(() -> filtered.content() != null);
+        filtered.click(90, 75, true);
+        assertInstanceOf(SlideMenu.class, client.menu());
+        client.waitFor(() -> painting.state().data().slideCount() == Slideshow.MAX_SLIDES);
+        assertEquals(before, painting.state().data().slides().subList(0, before.size()));
+        assertEquals(Collections.nCopies(3, Slide.of(first)), painting.state().data().slides().subList(before.size(), Slideshow.MAX_SLIDES));
+        assertEquals(before.get(0).artwork(), painting.state().artwork());
+
+        // 4. Now the gallery has its normal meaning again
+        client.host().find("back").click();
+        client.host().find("gallery").click();
+        assertTrue(client.host().draw().contains("vividpaintings.gui.gallery"));
+        assertNotNull(client.host().find("style"));
+        GalleryMenu.reset();
+        client.close();
     }
 
     /**
