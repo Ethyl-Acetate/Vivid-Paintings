@@ -2,16 +2,20 @@
 package com.vividpaintings.fabric;
 
 import com.vividpaintings.Content;
+import com.vividpaintings.client.ConfigScreens;
 import com.vividpaintings.client.GameClient;
 import com.vividpaintings.client.PaintingClient;
 import com.vividpaintings.client.render.PaintingRenderer;
+import com.vividpaintings.command.GameCommands;
 import com.vividpaintings.network.Network;
 import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.fabricmc.fabric.api.client.rendering.v1.EntityRendererRegistry;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.renderer.ItemBlockRenderTypes;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 
@@ -24,9 +28,20 @@ public final class VividPaintingsFabricClient implements ClientModInitializer {
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> PaintingClient.disconnected());
         KeyBindingHelper.registerKeyBinding(GameClient.MUTE_KEY);
         ClientTickEvents.END_CLIENT_TICK.register(client -> GameClient.tick());
+        ClientCommandRegistrationCallback.EVENT.register((dispatcher, access) -> dispatcher.register(
+                GameCommands.client(source -> new GameCommands.Output(source::sendFeedback, source::sendError))));
+
+        // `Configured` can not wait until the settings of the server arrive, so ask for them right away
+        if (FabricLoader.getInstance().isModLoaded(ConfigScreens.CONFIGURED)) {
+            ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> PaintingClient.requestServerConfig());
+        }
     }
 
     static void send(CustomPacketPayload payload) {
         ClientPlayNetworking.send(payload);
+    }
+
+    static boolean canSend() {
+        return ClientPlayNetworking.canSend(Network.ToServer.TYPE);
     }
 }

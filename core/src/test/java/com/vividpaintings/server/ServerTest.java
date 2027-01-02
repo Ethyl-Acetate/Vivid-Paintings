@@ -2,6 +2,7 @@
 package com.vividpaintings.server;
 
 import com.vividpaintings.Config;
+import com.vividpaintings.ConfigOption;
 import com.vividpaintings.image.Hash;
 import com.vividpaintings.image.ImageCodec;
 import com.vividpaintings.image.PixelBuffer;
@@ -9,9 +10,11 @@ import com.vividpaintings.network.Packet;
 import com.vividpaintings.network.Packets;
 import com.vividpaintings.network.Protocol;
 import com.vividpaintings.painting.Artwork;
+import com.vividpaintings.painting.BannedImage;
 import com.vividpaintings.painting.GalleryEntry;
 import com.vividpaintings.painting.GallerySearch;
 import com.vividpaintings.painting.GridPos;
+import com.vividpaintings.painting.ImageReport;
 import com.vividpaintings.painting.PaintingData;
 import com.vividpaintings.painting.PaintingShape;
 import com.vividpaintings.painting.PaintingState;
@@ -36,6 +39,7 @@ import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Queue;
@@ -174,6 +178,7 @@ class ServerTest {
         private final String name;
         private final List<Packet> received = new ArrayList<>();
         private final List<String> errors = new ArrayList<>();
+        private final List<String> messages = new ArrayList<>();
         private final Set<String> visible = new HashSet<>();
         private final Map<Integer, Painting> paintings = new HashMap<>();
         private final Map<Permission, Boolean> decided = new EnumMap<>(Permission.class); // By a mod for permissions
@@ -317,6 +322,36 @@ class ServerTest {
         }
 
         @Override
+        public void showMessage(String message, Object... arguments) {
+            messages.add(message);
+        }
+
+        /**
+         * Open a page of the review menu
+         * @return the page, null if the server did not answer
+         */
+        private Packets.ReviewPage review(Packets.ReviewPage.Tab tab) {
+            received.clear();
+            say(new Packets.ReviewRequest(tab, 0));
+            return find(Packets.ReviewPage.class);
+        }
+
+        /**
+         * Report a picture of the gallery
+         * @return the answer of the server
+         */
+        private String report(GalleryEntry entry, String reason) {
+            received.clear();
+            time += 10_000_000_000L;
+            say(new Packets.Report(Optional.of(entry.id()), 0, reason));
+            return find(Packets.ReportResult.class).error();
+        }
+
+        private void edit(GalleryEntry entry, Packets.GalleryEdit.Action action) {
+            say(new Packets.GalleryEdit(entry.id(), action));
+        }
+
+        @Override
         public boolean sees(String file) {
             return visible.contains(file);
         }
@@ -358,6 +393,10 @@ class ServerTest {
     @AfterEach
     void stop() {
         server.close();
+        // The settings are the same for all tests
+        Map<ConfigOption, Object> defaults = new HashMap<>();
+        ConfigOption.SERVER.forEach(option -> defaults.put(option, option.fallback()));
+        Config.change(defaults);
     }
 
     private void restart() {
@@ -1058,7 +1097,7 @@ class ServerTest {
      */
     private GalleryEntry addPicture(String name, Player owner, int created, boolean hidden, String... tags) {
         Artwork artwork = new Artwork(Hash.of((name + created).getBytes(StandardCharsets.UTF_8)), "", 30, 20, false);
-        GalleryEntry entry = new GalleryEntry(UUID.randomUUID(), artwork, name, owner.id, owner.name, hidden, 3, 2, List.of(tags), created, 10, 0);
+        GalleryEntry entry = new GalleryEntry(UUID.randomUUID(), artwork, name, owner.id, owner.name, hidden, false, 3, 2, List.of(tags), created, 10, 0);
         server.gallery().put(entry);
         return entry;
     }
@@ -1349,6 +1388,459 @@ class ServerTest {
             assertFalse(server.hangUp(player, painting));
             assertEquals(List.of("protected", "no_space"), player.errors);
         }
+    }
+
+    /**
+     * New pictures are only visible for the uploader and moderators until someone approves them
+     */
+    @Test
+    void newPicturesWaitForReview() throws Exception {
+        Config.server().reviewUploads = true;
+        Player alice = new Player("Alice");
+        Player bob = new Player("Bob");
+        Player moderator = new Player("Admin");
+        moderator.level = 2;
+        Image image = Image.of(1500, 900, 30);
+        GalleryEntry entry = alice.upload(image, false).entry().orElseThrow();
+        alice.upload(Image.of(30, 30, 31), true);
+
+        // 1. Only moderators are told about it, and only once
+        assertTrue(entry.pending());
+        assertEquals(List.of("pending", "pending"), alice.messages);
+        assertEquals(List.of("new_pending"), moderator.messages);
+        assertEquals(List.of(), bob.messages);
+
+        // 2. It hangs on a wall, but nobody else can see it there
+        Painting painting = new Painting();
+        alice.own(1, painting);
+        alice.use(1, entry);
+        assertEquals(entry.artwork(), painting.state.artwork());
+        bob.visible.addAll(image.artwork.files());
+        for (String file : image.artwork.files()) {
+            assertNull(bob.download(file));
+            assertNotNull(alice.download(file));
+            assertNotNull(moderator.download(file));
+        }
+        assertEquals(0, bob.page().entries().size());
+        assertEquals(0, bob.page().openCases());
+        assertEquals(2, alice.page().entries().size());
+        assertEquals(2, moderator.page().openCases());
+
+        // 3. Others can neither use nor change it, and do not get the review page. The uploader can not approve it either
+        Painting other = new Painting();
+        bob.own(2, other);
+        bob.use(2, entry);
+        assertTrue(other.state.artwork().isBlank());
+        for (Packets.GalleryEdit.Action action : Packets.GalleryEdit.Action.values()) {
+            bob.edit(entry, action);
+            assertEquals(entry, server.gallery().get(entry.id()));
+            time += 10_000_000_000L;
+        }
+        alice.edit(entry, Packets.GalleryEdit.Action.APPROVE);
+        alice.edit(entry, Packets.GalleryEdit.Action.HIDE);
+        alice.edit(entry, Packets.GalleryEdit.Action.SHOW);
+        assertEquals(entry, server.gallery().get(entry.id()));
+        assertNull(bob.review(Packets.ReviewPage.Tab.PENDING));
+        assertNull(alice.review(Packets.ReviewPage.Tab.PENDING));
+
+        // 4. Uploading a known image does not help, not even together with a player who is allowed to see it
+        Packets.UploadResult again = bob.upload(image, false);
+        assertTrue(again.entry().orElseThrow().pending());
+        Player carol = new Player("Carol");
+        carol.visible.addAll(image.artwork.files());
+        assertNull(carol.download(image.artwork.hash()));
+        bob.edit(again.entry().get(), Packets.GalleryEdit.Action.DELETE);
+
+        // 5. Approve it, then everyone who can see it loads it again
+        restart();
+        Packets.ReviewPage page = moderator.review(Packets.ReviewPage.Tab.PENDING);
+        assertEquals(Optional.of(entry), page.entry());
+        assertEquals(2, page.pending());
+        assertEquals(2, page.pages());
+        bob.received.clear();
+        moderator.edit(entry, Packets.GalleryEdit.Action.APPROVE);
+        assertEquals(image.artwork.files().stream().map(Packets.FileAvailable::new).toList(), bob.received);
+        assertArrayEquals(image.file, bob.download(image.artwork.hash()));
+        assertEquals(List.of(entry.withPending(false)), bob.page().entries());
+
+        // 6. Hidden pictures stay hidden after the review
+        GalleryEntry hidden = moderator.review(Packets.ReviewPage.Tab.PENDING).entry().orElseThrow();
+        moderator.edit(hidden, Packets.GalleryEdit.Action.APPROVE);
+        assertEquals(hidden.withPending(false), server.gallery().get(hidden.id()));
+        assertEquals(1, bob.page().entries().size());
+        assertNull(bob.download(hidden.artwork().hash()));
+
+        // 7. Moderators do not need a review, and without this setting nobody does
+        assertFalse(moderator.upload(Image.of(30, 30, 32), false).entry().orElseThrow().pending());
+        Config.server().reviewUploads = false;
+        assertFalse(alice.upload(Image.of(30, 30, 33), false).entry().orElseThrow().pending());
+    }
+
+    /**
+     * Report pictures of the gallery and on paintings
+     */
+    @Test
+    void reportsReachModerators() {
+        Player alice = new Player("Alice");
+        Player bob = new Player("Bob");
+        Player carol = new Player("Carol");
+        Player moderator = new Player("Admin");
+        moderator.level = 2;
+        GalleryEntry first = addPicture("first", alice, 1, false);
+        GalleryEntry second = addPicture("second", alice, 2, false);
+        GalleryEntry secret = addPicture("secret", alice, 3, true);
+
+        // 1. Reports that make no sense
+        assertEquals("picture_gone", bob.report(secret, "I can not see it"));
+        assertEquals("own_picture", alice.report(first, "it is mine"));
+        assertEquals("no_reason", bob.report(first, " \n "));
+        assertNull(bob.review(Packets.ReviewPage.Tab.REPORTED));
+        assertEquals(List.of(), moderator.messages);
+
+        // 2. The second report of a player replaces the first one
+        assertEquals("", bob.report(first, "wrong"));
+        assertEquals("", bob.report(first, "not\nnice"));
+        assertEquals("", bob.report(second, "boring"));
+        assertEquals("", carol.report(second, "also boring"));
+        assertEquals(List.of("new_report"), moderator.messages);
+
+        // 3. A painting, the entry of its uploader is the right one
+        GalleryEntry copy = new GalleryEntry(UUID.randomUUID(), second.artwork(), "copy", carol.id, "Carol", false, false, 1, 1, List.of(), 9, 10, 0);
+        server.gallery().put(copy);
+        Painting painting = new Painting();
+        alice.own(1, painting);
+        painting.state = painting.state.withData(painting.state.data().withPicture(copy));
+        bob.paintings.put(1, painting);
+        bob.visible.add(copy.artwork().hash());
+        bob.say(new Packets.Report(Optional.empty(), 1, "stolen"));
+        assertEquals(1, server.moderation().openCases() - 2);
+        bob.say(new Packets.Report(Optional.empty(), 5, "no painting"));
+        assertEquals("picture_gone", bob.received.stream().filter(Packets.ReportResult.class::isInstance).map(Packets.ReportResult.class::cast)
+                .reduce((a, b) -> b).orElseThrow().error());
+
+        // 4. Everything is still there after a restart, the picture with the most reports goes first
+        restart();
+        Packets.ReviewPage page = moderator.review(Packets.ReviewPage.Tab.REPORTED);
+        assertEquals(Optional.of(second), page.entry());
+        assertEquals(List.of("boring", "also boring"), page.reports().stream().map(ImageReport::reason).toList());
+        assertEquals(List.of("Bob", "Carol"), page.reports().stream().map(ImageReport::reporterName).toList());
+        assertEquals(3, page.reported());
+
+        // 5. Keep one and delete one
+        bob.edit(second, Packets.GalleryEdit.Action.DISMISS);
+        alice.edit(second, Packets.GalleryEdit.Action.DISMISS);
+        assertEquals(3, server.moderation().openCases());
+        moderator.edit(second, Packets.GalleryEdit.Action.DISMISS);
+        assertNotNull(server.gallery().get(second.id()));
+        moderator.edit(first, Packets.GalleryEdit.Action.DELETE);
+        assertEquals(1, server.moderation().openCases());
+        restart();
+        assertEquals(Optional.of(copy), moderator.review(Packets.ReviewPage.Tab.REPORTED).entry());
+    }
+
+    /**
+     * Nobody can fill the disk or the menu of the moderators with reports
+     */
+    @Test
+    void reportsAreLimited() {
+        Player alice = new Player("Alice");
+        GalleryEntry popular = addPicture("popular", alice, 0, false);
+        for (int i = 0; i <= Moderation.MAX_REPORTS; i++) {
+            assertEquals(i < Moderation.MAX_REPORTS ? "" : "enough_reports", new Player("Player" + i).report(popular, "wrong"));
+        }
+        Player bob = new Player("Bob");
+        for (int i = 1; i <= Moderation.MAX_REPORTS_PER_PLAYER + 1; i++) {
+            assertEquals(i <= Moderation.MAX_REPORTS_PER_PLAYER ? "" : "too_many_reports", bob.report(addPicture("p" + i, alice, i, false), "wrong"));
+        }
+        int answers = 0;
+        bob.received.clear();
+        for (int i = 0; i < 100; i++) {
+            bob.say(new Packets.Report(Optional.of(popular.id()), 0, "wrong"));
+            answers += bob.find(Packets.ReportResult.class).error().equals("too_fast") ? 0 : 1;
+            bob.received.clear();
+        }
+        assertTrue(answers <= 5);
+    }
+
+    /**
+     * Delete an image that several players uploaded, and keep it away
+     */
+    @Test
+    void imagesCanBePurgedAndBanned() throws Exception {
+        Player alice = new Player("Alice");
+        Player bob = new Player("Bob");
+        Player moderator = new Player("Admin");
+        moderator.level = 2;
+        Image image = Image.of(1500, 900, 40);
+        GalleryEntry first = alice.upload(image, false).entry().orElseThrow();
+        GalleryEntry second = bob.upload(image, true).entry().orElseThrow();
+        GalleryEntry other = alice.upload(Image.of(30, 30, 41), false).entry().orElseThrow();
+
+        // 1. Deleting only one entry is not enough
+        moderator.edit(second, Packets.GalleryEdit.Action.DELETE);
+        assertEquals(3, files().size());
+        second = bob.upload(image, true).entry().orElseThrow();
+
+        // 2. Not even the uploader can do this, as it also affects others
+        for (Packets.GalleryEdit.Action action : List.of(Packets.GalleryEdit.Action.PURGE, Packets.GalleryEdit.Action.BAN)) {
+            alice.edit(first, action);
+            bob.edit(first, action);
+        }
+        bob.say(new Packets.Unban(image.artwork.hash()));
+        assertEquals(3, server.gallery().all().size());
+
+        // 3. Delete all of them at once, everyone forgets the files
+        alice.received.clear();
+        moderator.edit(first, Packets.GalleryEdit.Action.PURGE);
+        assertEquals(List.of(other), List.copyOf(server.gallery().all()));
+        assertEquals(other.artwork().files(), List.copyOf(files()));
+        assertEquals(image.artwork.files().stream().map(Packets.FileGone::new).toList(), alice.received);
+
+        // 4. It can be uploaded again until it is banned
+        first = alice.upload(image, false).entry().orElseThrow();
+        moderator.edit(first, Packets.GalleryEdit.Action.BAN);
+        assertEquals("banned", alice.upload(image, false).error());
+        assertEquals("banned", moderator.upload(image, false).error());
+        restart();
+        assertEquals("banned", bob.upload(image, false).error());
+        assertEquals(other.artwork().files(), List.copyOf(files()));
+
+        // 5. It can not be hidden in the preview of another image either
+        Image small = Image.of(750, 450, 42);
+        GalleryEntry bad = alice.upload(small, false).entry().orElseThrow();
+        moderator.edit(bad, Packets.GalleryEdit.Action.BAN);
+        Image hiding = new Image(new Artwork(image.artwork.hash(), small.artwork.hash(), 1500, 900, false), image.file, small.file);
+        assertEquals("banned", bob.upload(hiding, false).error());
+
+        // 6. An upload that is already running when the image gets banned
+        Image late = Image.of(300, 300, 43);
+        bob.stopAfter = late.file.length / 2;
+        bob.startUpload(late.artwork, late.file, 0, late.all(), false);
+        waitFor(() -> bob.sent >= bob.stopAfter);
+        server.moderation().ban(Operator.of(moderator), late.artwork.hash());
+        bob.stopAfter = Integer.MAX_VALUE;
+        bob.continueUpload(bob.sent);
+        assertEquals("banned", bob.await(Packets.UploadResult.class).error());
+        assertEquals(other.artwork().files(), List.copyOf(files()));
+
+        // 7. Allow it again
+        Packets.ReviewPage page = moderator.review(Packets.ReviewPage.Tab.BANNED);
+        assertEquals(List.of(late.artwork.hash(), small.artwork.hash(), image.artwork.hash()), page.banned().stream().map(BannedImage::hash).toList());
+        assertEquals("Alice", page.banned().get(2).uploaderName());
+        assertEquals("Admin", page.banned().get(2).bannedBy());
+        moderator.say(new Packets.Unban(image.artwork.hash()));
+        assertEquals("", bob.upload(image, false).error());
+    }
+
+    /**
+     * Change settings from the menu, they have an effect right away
+     */
+    @Test
+    void settingsCanBeChanged() throws Exception {
+        Player alice = new Player("Alice");
+        Player moderator = new Player("Admin");
+        moderator.level = 2;
+
+        // 1. Others learn nothing about the settings
+        alice.say(new Packets.ConfigRequest());
+        assertEquals(List.of(new Packets.ServerConfig(false, List.of())), alice.received);
+        alice.say(new Packets.ConfigChange(List.of(new Packets.Setting("uploadPermissionLevel", "4"))));
+        assertEquals(0, Config.server().uploadPermissionLevel);
+        assertEquals(List.of("config_forbidden"), alice.errors);
+
+        // 2. Everyone who opened the menu sees the change
+        moderator.say(new Packets.ConfigRequest());
+        assertEquals(ConfigOption.SERVER.size(), moderator.find(Packets.ServerConfig.class).values().size());
+        moderator.received.clear();
+        alice.received.clear();
+        moderator.say(new Packets.ConfigChange(List.of(new Packets.Setting("maxImageSide", "100"), new Packets.Setting("megabytesPerSecondTotal", "0.5"))));
+        assertTrue(moderator.find(Packets.ServerConfig.class).values().contains(new Packets.Setting("maxImageSide", "100")));
+        assertEquals(List.of(new Packets.ServerConfig(false, List.of())), alice.received);
+        assertEquals(0.5, Config.server().megabytesPerSecondTotal);
+        assertEquals("invalid", alice.upload(Image.of(101, 50, 50), false).error());
+        assertEquals("", alice.upload(Image.of(100, 50, 50), false).error());
+
+        // 3. Nothing changes if one of the values is wrong, or if it belongs to the client
+        for (Packets.Setting wrong : List.of(new Packets.Setting("maxImageSide", "1"), new Packets.Setting("maxImageSide", "NaN"),
+                new Packets.Setting("reviewUploads", "maybe"), new Packets.Setting("videoMemoryMegabytes", "100"))) {
+            time += 10_000_000_000L;
+            moderator.say(new Packets.ConfigChange(List.of(new Packets.Setting("maxAvoidBlocks", "5"), wrong)));
+            assertEquals(2, Config.server().maxAvoidBlocks);
+        }
+        assertEquals(List.of("config_invalid", "config_invalid", "config_invalid", "config_invalid"), moderator.errors);
+
+        // 4. The permission itself can change as well
+        time += 10_000_000_000L;
+        moderator.say(new Packets.ConfigChange(List.of(new Packets.Setting("configurePermissionLevel", "3"))));
+        moderator.say(new Packets.ConfigChange(List.of(new Packets.Setting("configurePermissionLevel", "0"))));
+        assertEquals(3, Config.server().configurePermissionLevel);
+    }
+
+    /**
+     * Someone who uses commands and remembers the answers
+     */
+    private record Typist(String name, int level, User player, List<String> answers) implements CommandUser {
+        private Typist(String name, int level, User player) {
+            this(name, level, player, new ArrayList<>());
+        }
+
+        @Override
+        public UUID id() {
+            return player == null ? PaintingData.NOBODY : player.id();
+        }
+
+        @Override
+        public boolean hasPermission(Permission permission) {
+            return level >= permission.level();
+        }
+
+        @Override
+        public void reply(String message, Object... arguments) {
+            answers.add(message + Arrays.toString(arguments));
+        }
+
+        @Override
+        public void fail(String message, Object... arguments) {
+            answers.add("! " + message + Arrays.toString(arguments));
+        }
+    }
+
+    /**
+     * Use a command
+     * @return the answers
+     */
+    private List<String> use(Typist user, String text) {
+        user.answers.clear();
+        server.commands().execute(user, text);
+        return List.copyOf(user.answers);
+    }
+
+    /**
+     * Delete and ban images with commands
+     */
+    @Test
+    void commandsDeleteImages() throws Exception {
+        Player alice = new Player("Alice");
+        Player bob = new Player("Bob");
+        Typist console = new Typist("Server", 4, null);
+        GalleryEntry shared = alice.upload(Image.of(30, 30, 60), false).entry().orElseThrow();
+        bob.upload(Image.of(30, 30, 60), true);
+        GalleryEntry single = bob.upload(Image.of(30, 30, 61), false).entry().orElseThrow();
+        String hash = shared.artwork().hash();
+        String start = hash.substring(0, 12);
+
+        // 1. Players without any permission do not have the command at all
+        Typist player = new Typist("Alice", 0, alice);
+        assertFalse(ServerCommands.isAllowed(player));
+        assertEquals(List.of("! command.unknown[delete]"), use(player, "delete " + hash));
+        assertEquals(List.of(), use(player, ""));
+        assertEquals(List.of(), server.commands().suggest(player, "delete "));
+        assertTrue(ServerCommands.isAllowed(console));
+        assertEquals(9, use(console, "").size());
+
+        // 2. Find the hash, also of hidden pictures
+        assertEquals(3, server.gallery().all().size());
+        assertEquals(List.of("command.found[2]", "command.found_picture[" + single.artwork().hash().substring(0, 12) + ", pic, Bob]",
+                "command.found_picture[" + start + ", pic, Bob]"), use(console, "search bob"));
+        assertTrue(server.commands().suggest(console, "delete ").contains(start));
+        assertEquals(List.of(start), server.commands().suggest(console, "ban " + hash.substring(0, 10).toUpperCase(Locale.ROOT)));
+
+        // 3. Delete it everywhere
+        assertEquals(List.of("! command.hash_short[6]"), use(console, "delete " + hash.substring(0, 5)));
+        assertEquals(List.of("! command.hash_unknown[zzzzzzz]"), use(console, "delete zzzzzzz"));
+        assertEquals(List.of("command.deleted[" + start + ", 2]"), use(console, "delete " + start));
+        assertEquals(Set.of(single.artwork().hash()), files());
+
+        // 4. Ban it, although nobody has it anymore
+        assertEquals(List.of("command.banned[" + start + ", 0]"), use(console, "BAN " + hash));
+        assertEquals("banned", alice.upload(Image.of(30, 30, 60), false).error());
+        assertEquals(List.of(start), server.commands().suggest(console, "unban "));
+        assertEquals(List.of("command.unbanned[" + start + "]"), use(console, "unban " + start));
+        assertEquals("", alice.upload(Image.of(30, 30, 60), false).error());
+
+        // 5. Delete everything of a player, but only after a confirmation
+        bob.upload(Image.of(30, 30, 60), false);
+        assertEquals(List.of("! command.player_unknown[Nobody]"), use(console, "delete_player Nobody confirm"));
+        assertEquals(List.of("command.confirm_delete_player[bob, 2, confirm]"), use(console, "delete_player bob"));
+        assertEquals(List.of("Bob"), server.commands().suggest(console, "delete_player b"));
+        assertEquals(List.of("confirm"), server.commands().suggest(console, "delete_player Bob "));
+        assertEquals(List.of("command.deleted_player[" + bob.id + ", 2]"), use(console, "delete_player " + bob.id + " confirm"));
+        assertEquals(List.of(alice.id), server.gallery().all().stream().map(GalleryEntry::owner).toList());
+        assertEquals(Set.of(hash), files());
+
+        // 6. Two players had the same name
+        new Player("Alice").upload(Image.of(30, 30, 62), false);
+        assertEquals(3, use(console, "delete_player Alice confirm").size());
+        assertEquals(2, server.gallery().all().size());
+
+        // 7. Only players can open a menu
+        assertEquals(List.of("! command.players_only[]"), use(console, "review"));
+        alice.received.clear();
+        assertEquals(List.of(), use(new Typist("Alice", 2, alice), "review"));
+        assertEquals(List.of(new Packets.OpenReview()), alice.received);
+    }
+
+    /**
+     * Files nobody needs are deleted, but not the ones of uploads in progress
+     */
+    @Test
+    void commandCleansUp() throws Exception {
+        Player alice = new Player("Alice");
+        Typist console = new Typist("Server", 4, null);
+        Image image = Image.of(200, 200, 70);
+        alice.upload(image, false);
+        Image unfinished = Image.of(1500, 900, 71);
+        alice.stopAfter = unfinished.file.length / 2;
+        alice.startUpload(unfinished.artwork, unfinished.file, unfinished.preview.length, unfinished.all(), false);
+        waitFor(() -> alice.sent >= alice.stopAfter);
+        String orphan = Hash.of(new byte[5]);
+        Files.write(Files.createDirectories(directory.resolve(orphan.substring(0, 2))).resolve(orphan), new byte[5]);
+
+        // 1. The answer arrives later
+        assertEquals(List.of(), use(console, "cleanup"));
+        waitFor(() -> !console.answers.isEmpty());
+        assertEquals(List.of("command.cleaned_up[1]"), console.answers);
+
+        // 2. The upload still works
+        alice.stopAfter = Integer.MAX_VALUE;
+        alice.continueUpload(alice.sent);
+        assertEquals("", alice.await(Packets.UploadResult.class).error());
+        assertEquals(3, files().size());
+    }
+
+    /**
+     * Change settings and permissions with commands
+     */
+    @Test
+    void commandsChangeSettings() {
+        Typist console = new Typist("Server", 4, null);
+        assertEquals(ConfigOption.SERVER.size(), use(console, "config").size());
+        assertEquals("command.config_value[maxImageSide, 8192]", use(console, "config maximageside").get(0));
+        assertEquals(List.of("command.config_changed[maxImageSide, 4096]"), use(console, "config maxImageSide 4096"));
+        assertEquals(4096, Config.server().maxImageSide);
+        assertEquals(List.of("! command.config_range[maxImageSide, 16, 32768]"), use(console, "config maxImageSide 5").stream()
+                .map(answer -> answer.replaceFirst("16, \\d+", "16, 32768")).toList());
+        assertEquals(List.of("! command.config_switch[reviewUploads]"), use(console, "config reviewUploads 1"));
+        assertEquals(List.of("! command.config_min[megabytesPerSecondTotal, 0.05]"), use(console, "config megabytesPerSecondTotal 0"));
+        assertEquals(List.of("! command.config_unknown[videoMemoryMegabytes]"), use(console, "config videoMemoryMegabytes 5"));
+        use(console, "config maxImageSide default");
+        assertEquals(8192, Config.server().maxImageSide);
+
+        // The permission levels have shorter names here
+        assertEquals(Permission.values().length, use(console, "permission").size());
+        assertEquals(List.of("command.permission[delete.others, 4]"), use(console, "permission delete.others 4"));
+        assertEquals(4, Config.server().deleteOthersPermissionLevel);
+        assertEquals(List.of("! command.permission_range[]"), use(console, "permission upload 5"));
+        assertEquals(List.of("! command.permission_unknown[fly]"), use(console, "permission fly 1"));
+        Typist operator = new Typist("Admin", 2, new Player("Admin"));
+        assertEquals(List.of("! command.unknown[delete]"), use(operator, "delete 123456"));
+
+        // Suggestions for each word
+        assertEquals(List.of("config", "cleanup").stream().sorted().toList(), server.commands().suggest(console, "c").stream().sorted().toList());
+        assertEquals(List.of("reviewUploads"), server.commands().suggest(console, "config rev"));
+        assertEquals(List.of("true", "false", "default"), server.commands().suggest(console, "config reviewUploads "));
+        assertEquals(List.of(), server.commands().suggest(console, "config reviewUploads true "));
+        assertEquals(List.of("edit.own", "edit.others"), server.commands().suggest(console, "permission edit"));
     }
 
     @Test

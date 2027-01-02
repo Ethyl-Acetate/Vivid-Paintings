@@ -114,7 +114,25 @@ public final class ImageFiles {
      * Remove the files that were not used for the longest time until the cache of all servers is small enough
      */
     public void trim() {
-        if (!Files.isDirectory(root)) return;
+        trim(Config.client().diskCacheMegabytes * 1024L * 1024L);
+    }
+
+    /**
+     * Remove the files of all servers
+     * @return the number of bytes that are free now
+     */
+    public long clear() {
+        return trim(0);
+    }
+
+    /**
+     * A helper function to remove the oldest files until the rest is small enough
+     * @param limit The maximum size of all files together in bytes
+     * @return      the size of everything that was removed
+     */
+    private long trim(long limit) {
+        long removed = 0;
+        if (!Files.isDirectory(root)) return removed;
 
         record Entry(Path path, long size, long used) {
         }
@@ -134,12 +152,12 @@ public final class ImageFiles {
             }
 
             entries.sort(Comparator.comparingLong(Entry::used));
-            long limit = Config.client().diskCacheMegabytes * 1024L * 1024L;
             for (Entry entry : entries) {
                 if (total <= limit) break;
                 try {
                     Files.deleteIfExists(entry.path);
                     total -= entry.size;
+                    removed += entry.size;
                 } catch (IOException e) {
                     // Windows does not delete files that are in use, just go on with the next one
                 }
@@ -147,5 +165,6 @@ public final class ImageFiles {
         } catch (IOException e) {
             VividPaintings.LOGGER.warn("Could not clean up the image cache", e);
         }
+        return removed;
     }
 }

@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -253,6 +254,27 @@ public final class Gallery {
     }
 
     /**
+     * Get all entries that wait for a review, the oldest ones first
+     */
+    public List<GalleryEntry> pending() {
+        return entries.values().stream().filter(GalleryEntry::pending).sorted(Comparator.comparingLong(GalleryEntry::created)).toList();
+    }
+
+    /**
+     * Get everything a player uploaded
+     */
+    public List<GalleryEntry> ofPlayer(UUID owner) {
+        return entries.values().stream().filter(entry -> entry.owner().equals(owner)).toList();
+    }
+
+    /**
+     * Get all entries, the oldest one is the first one
+     */
+    public Collection<GalleryEntry> all() {
+        return Collections.unmodifiableCollection(entries.values());
+    }
+
+    /**
      * Get the hashes of all files that are needed
      */
     public Set<String> files() {
@@ -261,16 +283,16 @@ public final class Gallery {
 
     /**
      * Helper to check whether a player can find an entry in the gallery
-     * @param moderator Whether the player can see hidden entries of others
+     * @param moderator Whether the player can see everything of others
      */
     private static boolean isVisible(GalleryEntry entry, UUID viewer, boolean moderator) {
-        return !entry.hidden() || moderator || entry.owner().equals(viewer);
+        return entry.isPublic() || moderator || entry.owner().equals(viewer);
     }
 
     /**
      * Search the gallery
-     * @param viewer    The player who searches, hidden entries of others are left out
-     * @param moderator Whether the player can see hidden entries
+     * @param viewer    The player who searches, entries of others that are not public are left out
+     * @param moderator Whether the player can see them
      * @param search    What to look for
      * @param listed    The favorites or the recently used entries of the player in their own order, only used if the search needs them
      */
@@ -308,7 +330,7 @@ public final class Gallery {
     public List<String> tags(UUID viewer, boolean moderator, int max) {
         Map<String, Integer> counts = new HashMap<>();
         for (GalleryEntry entry : entries.values()) {
-            // A tag must not tell anything about hidden pictures
+            // A tag must not tell anything about pictures that are not public
             if (!isVisible(entry, viewer, moderator)) continue;
             for (String tag : entry.tags()) {
                 counts.merge(tag, 1, Integer::sum);

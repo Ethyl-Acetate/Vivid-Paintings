@@ -17,6 +17,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.function.IntConsumer;
 import java.util.stream.Stream;
 
 public final class ImageStore implements AutoCloseable {
@@ -90,11 +91,12 @@ public final class ImageStore implements AutoCloseable {
      * Delete all images that are not needed anymore
      * <br>Normally there are none, but the server could have crashed at a bad moment
      * @param needed The hashes of all files that must be kept
+     * @param done   Gets the number of deleted files, called on the disk thread
      */
-    public void deleteUnused(Set<String> needed) {
+    public void deleteUnused(Set<String> needed, IntConsumer done) {
         disk.execute(() -> {
+            int count = 0;
             try {
-                int count = 0;
                 for (Path folder : list(directory)) {
                     if (folder.getFileName().toString().length() != 2) continue;
                     for (Path file : list(folder)) {
@@ -113,6 +115,7 @@ public final class ImageStore implements AutoCloseable {
             } catch (IOException e) {
                 VividPaintings.LOGGER.warn("Could not delete unused images", e);
             }
+            done.accept(count);
         });
     }
 

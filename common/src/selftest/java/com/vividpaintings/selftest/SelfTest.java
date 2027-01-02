@@ -80,6 +80,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
@@ -98,6 +99,9 @@ public final class SelfTest {
 
     // A listener of the mod loader forbids to interact with these entities, like a mod that protects land
     public static volatile Predicate<Entity> claimed = entity -> false;
+
+    // Opens the settings like the list of mods would do it, each mod loader has its own one
+    public static volatile UnaryOperator<Screen> configScreen = parent -> parent;
 
     final Minecraft client = Minecraft.getInstance();
     final Path images = Path.of(System.getProperty("vividpaintings.images"));
@@ -153,9 +157,13 @@ public final class SelfTest {
 
     private void run() throws Exception {
         waitUntil("title screen", () -> client.screen instanceof TitleScreen && client.getOverlay() == null);
-        createWorld();
         // A shortcut while working on something, as the whole test takes several minutes
         String only = System.getenv("SELFTEST_ONLY");
+        ModerationTest moderation = new ModerationTest(this);
+        if (only == null || only.equals("config") || only.equals("moderation")) {
+            moderation.photographModConfig("title");
+        }
+        createWorld();
         if ("look".equals(only)) {
             testLook();
             return;
@@ -173,6 +181,12 @@ public final class SelfTest {
             return;
         } else if ("gallery".equals(only)) {
             new GalleryTest(this).run();
+            return;
+        } else if ("moderation".equals(only)) {
+            moderation.run();
+            return;
+        } else if ("config".equals(only)) {
+            moderation.photographModConfig("world");
             return;
         }
 
@@ -298,6 +312,13 @@ public final class SelfTest {
             return null;
         });
         new GalleryTest(this).run();
+
+        // 9. Everything for moderators, and the settings
+        onServer(() -> {
+            client.getSingleplayerServer().overworld().getEntities(Content.PAINTING_ENTITY, entity -> true).forEach(Entity::discard);
+            return null;
+        });
+        moderation.run();
     }
 
     /**

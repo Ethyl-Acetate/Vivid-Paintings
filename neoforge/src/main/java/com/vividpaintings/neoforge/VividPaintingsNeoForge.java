@@ -4,6 +4,7 @@ package com.vividpaintings.neoforge;
 import com.vividpaintings.Content;
 import com.vividpaintings.Platform;
 import com.vividpaintings.VividPaintings;
+import com.vividpaintings.command.GameCommands;
 import com.vividpaintings.network.Network;
 import com.vividpaintings.network.Protocol;
 import com.vividpaintings.server.GameServer;
@@ -25,6 +26,7 @@ import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.neoforge.common.CommonHooks;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent;
+import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
@@ -60,6 +62,11 @@ public final class VividPaintingsNeoForge {
         @Override
         public void sendToServer(CustomPacketPayload payload) {
             PacketDistributor.sendToServer(payload);
+        }
+
+        @Override
+        public boolean canSendToServer() {
+            return VividPaintingsNeoForgeClient.canSend();
         }
 
         @Override
@@ -123,6 +130,7 @@ public final class VividPaintingsNeoForge {
 
         // Events
         NeoForge.EVENT_BUS.addListener(PermissionGatherEvent.Nodes.class, event -> PERMISSIONS.values().forEach(event::addNodes));
+        NeoForge.EVENT_BUS.addListener(RegisterCommandsEvent.class, event -> event.getDispatcher().register(GameCommands.server()));
         NeoForge.EVENT_BUS.addListener(ServerStartedEvent.class, event -> PaintingServer.start(new GameServer(event.getServer())));
         NeoForge.EVENT_BUS.addListener(ServerStoppedEvent.class, event -> PaintingServer.stop());
         NeoForge.EVENT_BUS.addListener(ServerTickEvent.Post.class, event -> {

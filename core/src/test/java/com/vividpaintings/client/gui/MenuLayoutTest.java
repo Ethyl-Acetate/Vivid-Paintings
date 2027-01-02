@@ -1,19 +1,25 @@
 // `MenuLayoutTest.java`: Tests that all widgets fit on the screen without covering each other, also on the smallest one
 package com.vividpaintings.client.gui;
 
+import com.vividpaintings.Config;
+import com.vividpaintings.ConfigOption;
 import com.vividpaintings.client.ClientPainting;
+import com.vividpaintings.client.ClientPlatform;
 import com.vividpaintings.client.ImageSource;
 import com.vividpaintings.client.MuteList;
 import com.vividpaintings.client.PaintingClient;
 import com.vividpaintings.client.TestClient;
 import com.vividpaintings.client.UploadBatch;
+import com.vividpaintings.client.tile.ClientImages;
 import com.vividpaintings.image.Hash;
 import com.vividpaintings.image.ImageCodec;
 import com.vividpaintings.image.ImageLimits;
 import com.vividpaintings.image.PixelBuffer;
 import com.vividpaintings.network.Packets;
 import com.vividpaintings.painting.Artwork;
+import com.vividpaintings.painting.BannedImage;
 import com.vividpaintings.painting.GalleryEntry;
+import com.vividpaintings.painting.ImageReport;
 import com.vividpaintings.painting.PaintingData;
 import com.vividpaintings.painting.PaintingStyle;
 import org.junit.jupiter.api.Test;
@@ -24,13 +30,17 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MenuLayoutTest {
@@ -60,7 +70,7 @@ class MenuLayoutTest {
      */
     private static GalleryEntry entry(int number, List<String> tags) {
         Artwork artwork = new Artwork(Hash.of(new byte[number + 1]), "", 300, 200, false);
-        return new GalleryEntry(new UUID(0, number), artwork, "picture " + number, new UUID(7, number), "Bob", false, 3, 2, tags, number, 10, 0);
+        return new GalleryEntry(new UUID(0, number), artwork, "picture " + number, new UUID(7, number), "Bob", false, number % 2 == 1, 3, 2, tags, number, 10, 0);
     }
 
     /**
@@ -84,9 +94,10 @@ class MenuLayoutTest {
             GalleryMenu gallery = new GalleryMenu(painting);
             client.open(gallery);
             check(client, screen[0], screen[1]);
-            gallery.show(new Packets.GalleryPage(entries, Collections.singletonList(entries.get(3).id()), tags, 1, 3, true, true, true, LIMITS));
+            gallery.show(new Packets.GalleryPage(entries, Collections.singletonList(entries.get(3).id()), tags, 1, 3, true, true, true, 12, LIMITS));
             check(client, screen[0], screen[1]);
             assertTrue(client.host().draw().contains("\u2605"));
+            assertTrue(client.host().draw().contains("vividpaintings.gui.pending"));
 
             // 2. Choose a tag, there are several pages of them
             client.host().find("all_tags").click();
@@ -102,12 +113,21 @@ class MenuLayoutTest {
             EntryMenu entryMenu = new EntryMenu(painting, entries.get(0), false, true, true);
             client.open(entryMenu);
             check(client, screen[0], screen[1]);
-            client.host().find("delete").click();
+            client.host().find("action.delete").click();
             check(client, screen[0], screen[1]);
+            assertTrue(client.host().find("action.ban").enabled());
+            client.host().find("cancel").click();
             client.host().find("edit_info").click();
             check(client, screen[0], screen[1]);
             client.host().find("cancel").click();
             assertEquals(entryMenu, client.menu());
+
+            // 4. Players who can not change it can report it
+            client.open(new EntryMenu(painting, entries.get(1), false, false, false));
+            check(client, screen[0], screen[1]);
+            assertFalse(client.host().find("action.delete").enabled());
+            client.host().find("report").click();
+            assertInstanceOf(ReportMenu.class, client.menu());
             client.close();
         }
     }
@@ -236,6 +256,228 @@ class MenuLayoutTest {
             assertEquals(MuteList.Mode.LISTED, list.mode());
             client.close();
         }
+    }
+
+    /**
+     * Write a report, the picture of this test does not exist on the server
+     */
+    @Test
+    void reportMenuFits(@TempDir Path directory) {
+        for (int[] screen : SCREENS) {
+            TestClient client = new TestClient(directory.resolve("" + screen[0]), screen[0], screen[1]);
+            GalleryEntry entry = entry(5, Collections.emptyList());
+            EntryMenu parent = new EntryMenu(painting(entry.artwork(), PaintingStyle.DEFAULT), entry, false, false, false);
+            ReportMenu menu = new ReportMenu(parent, painting(entry.artwork(), PaintingStyle.DEFAULT), entry);
+            client.open(menu);
+            check(client, screen[0], screen[1]);
+
+            // 1. There has to be a reason
+            assertFalse(client.host().find("report_send").enabled());
+            client.host().find("report_example").type("  ");
+            assertFalse(client.host().find("report_send").enabled());
+            client.host().find("report_example").type("not nice");
+            client.host().find("report_send").click();
+            assertFalse(client.host().find("report_send").enabled());
+
+            // 2. The player can try again after an error
+            client.waitFor(() -> client.host().find("report_send").enabled());
+            assertTrue(client.host().draw().contains("vividpaintings.error.picture_gone"));
+            check(client, screen[0], screen[1]);
+
+            // 3. After a success there is nothing left to do
+            menu.show(new Packets.ReportResult(""));
+            check(client, screen[0], screen[1]);
+            assertTrue(client.host().draw().contains("vividpaintings.gui.report_sent"));
+            client.host().find("back").click();
+            assertEquals(parent, client.menu());
+            client.close();
+        }
+    }
+
+    /**
+     * Open all tabs of the review menu
+     */
+    @Test
+    void reviewMenuFits(@TempDir Path directory) {
+        List<ImageReport> reports = new ArrayList<>();
+        List<BannedImage> banned = new ArrayList<>();
+        for (int i = 0; i < 10; i++) {
+            reports.add(new ImageReport(new UUID(8, i), "Player" + i, "reason " + i, i));
+        }
+        for (int i = 0; i < Packets.ReviewPage.BANNED_SIZE; i++) {
+            banned.add(new BannedImage(Hash.of(new byte[i]), i == 0 ? "" : "image " + i, new UUID(7, i), "Bob", "Server", i));
+        }
+        for (int[] screen : SCREENS) {
+            TestClient client = new TestClient(directory.resolve("" + screen[0]), screen[0], screen[1]);
+            ReviewMenu menu = new ReviewMenu(null);
+            client.open(menu);
+            check(client, screen[0], screen[1]);
+
+            // 1. A new picture, it can not be approved before the original was visible
+            Packets.ReviewPage.Tab pending = Packets.ReviewPage.Tab.PENDING;
+            menu.show(new Packets.ReviewPage(pending, 0, 3, 3, 1, true, Optional.of(entry(5, Collections.emptyList())), Collections.emptyList(), Collections.emptyList()));
+            check(client, screen[0], screen[1]);
+            assertFalse(client.host().find("action.approve").enabled());
+            client.host().find("action.ban").click();
+            check(client, screen[0], screen[1]);
+            assertNotNull(client.host().find("action.ban.confirm"));
+            menu.show(new Packets.ReviewPage(pending, 0, 1, 0, 1, false, Optional.empty(), Collections.emptyList(), Collections.emptyList()));
+            check(client, screen[0], screen[1]);
+            assertTrue(client.host().draw().contains("vividpaintings.gui.review.empty.pending"));
+
+            // 2. Many reports about the same picture
+            client.host().find("review.reported").click();
+            menu.show(new Packets.ReviewPage(Packets.ReviewPage.Tab.REPORTED, 0, 1, 0, 1, false, Optional.of(entry(4, Collections.emptyList())), reports, Collections.emptyList()));
+            for (int i = 0; i < 12; i++) {
+                menu.scroll(1);
+                check(client, screen[0], screen[1]);
+            }
+            assertTrue(client.host().find("action.dismiss").enabled());
+            assertFalse(client.host().find("action.delete").enabled());
+
+            // 3. A page that arrives too late must not be shown in the wrong tab
+            client.host().find("review.banned").click();
+            menu.show(new Packets.ReviewPage(pending, 0, 1, 0, 1, true, Optional.empty(), Collections.emptyList(), Collections.emptyList()));
+            assertNull(menu.content());
+            menu.show(new Packets.ReviewPage(Packets.ReviewPage.Tab.BANNED, 0, 2, 0, 1, true, Optional.empty(), Collections.emptyList(), banned));
+            check(client, screen[0], screen[1]);
+            assertTrue(client.host().find("unban").enabled());
+            client.host().find("done").click();
+            assertNull(client.menu());
+            client.close();
+        }
+    }
+
+    /**
+     * The preview of an upload can show something harmless, so moderators have to see the original before they approve it
+     */
+    @Test
+    void originalIsNeededForApproval(@TempDir Path directory) throws Exception {
+        TestClient client = new TestClient(directory, 640, 360);
+        Config.server().reviewUploads = true;
+        try {
+            // 1. A normal player uploads an image that is big enough for a preview
+            int[] pixels = new int[1500 * 900];
+            Arrays.fill(pixels, 0xFF336699);
+            Path file = Files.write(directory.resolve("image.png"), ImageCodec.encodePng(new PixelBuffer(1500, 900, pixels)));
+            UploadMenu upload = new UploadMenu(new TestClient.Painting(Artwork.BLANK), LIMITS);
+            client.open(upload);
+            upload.load(Collections.nCopies(2, ImageSource.of(file.toString())));
+            client.host().find("upload_all").click();
+            client.waitFor(() -> client.server().gallery().pending().size() > 0 && !upload.batch().isRunning());
+
+            // 2. The original only loads while the menu shows it
+            client.setLevel(2);
+            ReviewMenu menu = new ReviewMenu(null);
+            client.open(menu);
+            client.waitFor(() -> menu.content() != null);
+            client.host().draw();
+            assertFalse(client.host().find("action.approve").enabled());
+            client.waitFor(() -> {
+                boolean loading = client.host().draw().contains("vividpaintings.gui.loading");
+                assertEquals(!loading, client.host().find("action.approve").enabled());
+                return !loading;
+            });
+
+            // 3. The preview alone is not enough
+            Artwork artwork = menu.content().entry().orElseThrow(AssertionError::new).artwork();
+            ClientImages.get().gone(artwork.hash());
+            assertTrue(client.host().draw().contains("vividpaintings.error.original_missing"));
+            assertFalse(client.host().find("action.approve").enabled());
+            ClientImages.get().available(artwork.hash());
+            client.waitFor(() -> {
+                client.host().draw();
+                return client.host().find("action.approve").enabled();
+            });
+
+            // 4. Approve it, then the next one is shown
+            int before = client.server().gallery().pending().size();
+            client.host().find("action.approve").click();
+            client.waitFor(() -> client.server().gallery().pending().size() == before - 1);
+        } finally {
+            Config.server().reviewUploads = false;
+            client.close();
+        }
+    }
+
+    /**
+     * Change settings on this computer and on the server
+     */
+    @Test
+    void configMenuFits(@TempDir Path directory) {
+        for (int[] screen : SCREENS) {
+            TestClient client = new TestClient(directory.resolve("" + screen[0]), screen[0], screen[1]);
+            try {
+                // 1. The own settings, nothing changes until they are saved
+                client.open(new ConfigMenu(() -> client.open(null)));
+                check(client, screen[0], screen[1]);
+                TestHost.Widget box = textBox(client, "videoMemoryMegabytes");
+                box.type("12");
+                assertFalse(client.host().find("save").enabled());
+                box.type("1024");
+                assertEquals(512, Config.client().videoMemoryMegabytes);
+                client.host().find("save").click();
+                assertEquals(1024, Config.client().videoMemoryMegabytes);
+                assertNull(client.menu());
+
+                // 2. Normal players can not change the server
+                client.open(new ConfigMenu(() -> client.open(null)));
+                client.host().find("config.server").click();
+                assertTrue(client.host().draw().contains("vividpaintings.gui.loading"));
+                client.waitFor(() -> client.host().draw().contains("vividpaintings.error.config_forbidden"));
+                check(client, screen[0], screen[1]);
+                client.close();
+
+                // 3. Operators can, all rows are reachable and fit
+                TestClient operator = new TestClient(directory.resolve("operator" + screen[0]), screen[0], screen[1]);
+                operator.setLevel(2);
+                operator.open(new ConfigMenu(() -> operator.open(null)));
+                operator.host().find("config.server").click();
+                operator.waitFor(() -> textBox(operator, "maxImageSide") != null);
+                textBox(operator, "maxImageSide").type("4096");
+                for (int i = 0; i < ConfigOption.SERVER.size(); i++) {
+                    operator.menu().scroll(1);
+                    check(operator, screen[0], screen[1]);
+                }
+                TestHost.Widget last = operator.host().widgets().stream().filter(widget -> widget.onSlide != null).reduce((a, b) -> b).orElseThrow(AssertionError::new);
+                last.slide(3);
+                operator.host().find("save").click();
+                operator.waitFor(() -> Config.server().configurePermissionLevel == 3);
+                assertEquals(4096, Config.server().maxImageSide);
+
+                // 4. Outside of a world the settings are used for singleplayer, other servers can not be changed
+                operator.setConnection(ClientPlatform.Connection.UNSUPPORTED);
+                operator.open(new ConfigMenu(() -> operator.open(null)));
+                operator.host().find("config.server").click();
+                assertTrue(operator.host().draw().contains("vividpaintings.gui.config_unsupported"));
+                operator.setConnection(ClientPlatform.Connection.NONE);
+                operator.host().rebuild();
+                textBox(operator, "maxImageSide").type("2048");
+                operator.host().find("save").click();
+                assertEquals(2048, Config.server().maxImageSide);
+                operator.close();
+            } finally {
+                resetConfig();
+            }
+        }
+    }
+
+    /**
+     * Helper to find the text box of a setting
+     */
+    private static TestHost.Widget textBox(TestClient client, String option) {
+        return client.host().widgets().stream().filter(widget -> widget.onType != null && widget.label.equals("vividpaintings.config." + option))
+                .findFirst().orElse(null);
+    }
+
+    /**
+     * Helper to undo everything for the next test
+     */
+    private static void resetConfig() {
+        Map<ConfigOption, Object> values = new HashMap<>();
+        ConfigOption.SERVER.forEach(option -> values.put(option, option.fallback()));
+        ConfigOption.CLIENT.forEach(option -> values.put(option, option.fallback()));
+        Config.change(values);
     }
 
     /**

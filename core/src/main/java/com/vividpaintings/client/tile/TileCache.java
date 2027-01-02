@@ -111,6 +111,11 @@ public final class TileCache {
      * Has to be called once after each frame
      */
     public void endFrame(long frame) {
+        // The player could have changed the setting
+        while (pages.size() > maxPages()) {
+            removePage();
+        }
+
         // 1. Move decoded tiles into video memory, but only a few per frame, so it never stutters
         int uploads = Config.client().tileUploadsPerFrame;
         while (uploads > 0 && !decoded.isEmpty()) {
@@ -276,6 +281,20 @@ public final class TileCache {
         for (int i = 0; i < AtlasPage.SLOTS * AtlasPage.SLOTS; i++) {
             addFreeSlot(page, i);
         }
+    }
+
+    /**
+     * A helper function to remove the last page together with all of its tiles, they are loaded again if they are needed
+     */
+    private void removePage() {
+        AtlasPage page = pages.remove(pages.size() - 1);
+        resident.removeIf(tile -> {
+            if (tile.page != page) return false;
+            remove(tile);
+            return true;
+        });
+        freeSlots.removeIf(slot -> slot.page == page);
+        page.texture.delete();
     }
 
     private void addFreeSlot(AtlasPage page, int index) {

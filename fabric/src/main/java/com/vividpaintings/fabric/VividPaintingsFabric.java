@@ -4,11 +4,13 @@ package com.vividpaintings.fabric;
 import com.vividpaintings.Content;
 import com.vividpaintings.Platform;
 import com.vividpaintings.VividPaintings;
+import com.vividpaintings.command.GameCommands;
 import com.vividpaintings.network.Network;
 import com.vividpaintings.server.GameServer;
 import com.vividpaintings.server.PaintingServer;
 import com.vividpaintings.server.Permission;
 import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.event.player.UseEntityCallback;
@@ -46,6 +48,11 @@ public final class VividPaintingsFabric implements ModInitializer {
         }
 
         @Override
+        public boolean canSendToServer() {
+            return VividPaintingsFabricClient.canSend();
+        }
+
+        @Override
         public boolean allowsInteraction(ServerPlayer player, Entity entity) {
             // Every other result means that a mod stopped the interaction
             return UseEntityCallback.EVENT.invoker().interact(player, player.level(), InteractionHand.MAIN_HAND, entity, null) == InteractionResult.PASS;
@@ -79,6 +86,9 @@ public final class VividPaintingsFabric implements ModInitializer {
         PayloadTypeRegistry.playC2S().register(Network.ToServer.TYPE, Network.ToServer.CODEC);
         PayloadTypeRegistry.playS2C().register(Network.ToClient.TYPE, Network.ToClient.CODEC);
         ServerPlayNetworking.registerGlobalReceiver(Network.ToServer.TYPE, (packet, context) -> Network.receive(context.player(), packet));
+
+        // Commands
+        CommandRegistrationCallback.EVENT.register((dispatcher, access, environment) -> dispatcher.register(GameCommands.server()));
 
         // Events
         ServerLifecycleEvents.SERVER_STARTED.register(server -> PaintingServer.start(new GameServer(server)));

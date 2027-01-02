@@ -1,6 +1,7 @@
 // `ServerGameTest.java`: Uploads an image and hangs it up on a server without any client classes
 package com.vividpaintings.selftest;
 
+import com.vividpaintings.Config;
 import com.vividpaintings.Content;
 import com.vividpaintings.entity.BigPaintings;
 import com.vividpaintings.entity.PaintingEntity;
@@ -21,12 +22,16 @@ import com.vividpaintings.painting.Wand;
 import com.vividpaintings.server.GameServer;
 import com.vividpaintings.server.GameUser;
 import com.vividpaintings.server.PaintingServer;
+import com.vividpaintings.server.ServerCommands;
+import net.minecraft.commands.CommandSource;
+import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTestGenerator;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.gametest.framework.TestFunction;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.players.ServerOpListEntry;
@@ -82,7 +87,8 @@ public final class ServerGameTest {
                 new TestFunction("vividpaintings_items", "vividpaintings.items", "vividpaintings_selftest:empty", TIMEOUT, 0, true, ServerGameTest::items),
                 new TestFunction("vividpaintings_crafting", "vividpaintings.crafting", "vividpaintings_selftest:empty", TIMEOUT, 0, true, ServerGameTest::crafting),
                 new TestFunction("vividpaintings_sturdy", "vividpaintings.sturdy", "vividpaintings_selftest:empty", TIMEOUT, 0, true, ServerGameTest::sturdy),
-                new TestFunction("vividpaintings_wand", "vividpaintings.wand", "vividpaintings_selftest:empty", TIMEOUT, 0, true, ServerGameTest::wand));
+                new TestFunction("vividpaintings_wand", "vividpaintings.wand", "vividpaintings_selftest:empty", TIMEOUT, 0, true, ServerGameTest::wand),
+                new TestFunction("vividpaintings_moderation", "vividpaintings.moderation", "vividpaintings_selftest:empty", TIMEOUT, 0, true, ServerGameTest::moderation));
     }
 
     private static void play(GameTestHelper helper) {
@@ -468,6 +474,158 @@ public final class ServerGameTest {
         leave(owner);
         leave(guest);
         helper.succeed();
+    }
+
+    /**
+     * Review, report, delete and ban an image, and change settings while the server is running
+     */
+    private static void moderation(GameTestHelper helper) {
+        ServerPlayer uploader = helper.makeMockServerPlayerInLevel();
+        ServerPlayer guest = helper.makeMockServerPlayerInLevel();
+        ServerPlayer admin = helper.makeMockServerPlayerInLevel();
+        admin.server.getPlayerList().getOps().add(new ServerOpListEntry(admin.getGameProfile(), 2, false));
+        PaintingServer server = PaintingServer.get();
+        Path folder = new GameServer(admin.server).directory();
+        byte[] file = image();
+        Artwork artwork = new Artwork(Hash.of(file), "", SIZE, SIZE, false);
+        BlockPos pos = helper.absolutePos(new BlockPos(2, 40, 2));
+        PaintingEntity painting = hangUp(helper, pos, guest);
+        for (ServerPlayer player : List.of(uploader, guest, admin)) {
+            player.moveTo(pos.getX(), pos.getY(), pos.getZ() + 3);
+        }
+
+        helper.startSequence().thenExecute(() -> {
+            // 1. Only moderators have the command, and the console shows real texts
+            helper.assertTrue(!hasCommand(guest) && hasCommand(admin), "The wrong players can use the command");
+            List<String> answers = run(admin.server.createCommandSourceStack(), "config reviewUploads true");
+            helper.assertTrue(Config.server().reviewUploads && answers.equals(List.of("reviewUploads is true now")), "Wrong answer in the console: " + answers);
+            run(guest.createCommandSourceStack(), "config reviewUploads false");
+            send(guest, new Packets.ConfigChange(List.of(new Packets.Setting("reviewUploads", "false"))));
+            helper.assertTrue(Config.server().reviewUploads, "Everyone can change the settings");
+
+            // 2. This image is too big for the new limit, the server does not have to be restarted for it
+            send(admin, new Packets.ConfigChange(List.of(new Packets.Setting("maxImageSide", "32"))));
+            send(uploader, new Packets.UploadStart(1, artwork, "game test", false, 1, 1, file.length, 0));
+        }).thenExecuteAfter(20, () -> {
+            helper.assertTrue(!isUploading(folder), "An image over the limit is accepted");
+            run(admin.createCommandSourceStack(), "config maxImageSide default");
+            send(uploader, new Packets.UploadStart(2, artwork, "game test", false, 1, 1, file.length, 0));
+        }).thenExecuteAfter(20, () -> send(uploader, new Packets.UploadChunk(file))).thenWaitUntil(() -> {
+            helper.assertTrue(find(uploader) != null, "The image is not in the gallery");
+        }).thenExecute(() -> {
+            // 3. Nobody else can see or use it
+            GalleryEntry entry = find(uploader);
+            helper.assertTrue(entry.pending(), "The image does not wait for a review");
+            helper.assertTrue(server.gallery().search(guest.getUUID(), false, GallerySearch.DEFAULT, List.of()).isEmpty(), "Everyone can see the new image");
+            Packets.EditPainting edit = new Packets.EditPainting(1, painting.getId(), painting.block(), Optional.of(entry.id()), PaintingStyle.DEFAULT, false);
+            send(guest, edit);
+            send(guest, new Packets.GalleryEdit(entry.id(), Packets.GalleryEdit.Action.APPROVE));
+            send(uploader, new Packets.GalleryEdit(entry.id(), Packets.GalleryEdit.Action.APPROVE));
+            helper.assertTrue(painting.state().artwork().isBlank() && find(uploader).pending(), "The review can be avoided");
+
+            // 4. Approve it
+            send(admin, new Packets.GalleryEdit(entry.id(), Packets.GalleryEdit.Action.APPROVE));
+            send(guest, edit);
+            helper.assertTrue(painting.state().artwork().equals(artwork), "The image can not be used after the review");
+
+            // 5. Report the painting
+            send(guest, new Packets.Report(Optional.empty(), painting.getId(), "I do not like it"));
+            helper.assertTrue(server.moderation().openCases() == 1, "The report did not arrive");
+            for (Packets.GalleryEdit.Action action : Packets.GalleryEdit.Action.values()) {
+                send(guest, new Packets.GalleryEdit(entry.id(), action));
+            }
+            run(guest.createCommandSourceStack(), "ban " + artwork.hash());
+            helper.assertTrue(entry.withPending(false).equals(find(uploader)) && server.moderation().openCases() == 1, "Everyone can change the image");
+
+            // 6. Ban it
+            List<String> answers = run(admin.createCommandSourceStack(), "ban " + artwork.hash().substring(0, 12));
+            helper.assertTrue(find(uploader) == null && answers.size() == 1, "The image was not deleted: " + answers);
+            helper.assertTrue(server.moderation().openCases() == 0, "The report is still there");
+            send(uploader, new Packets.UploadStart(3, artwork, "game test", false, 1, 1, file.length, 0));
+        }).thenExecuteAfter(20, () -> {
+            helper.assertTrue(!exists(folder, artwork.hash()) && !isUploading(folder), "The banned image is still there");
+
+            // 7. Allow it again
+            run(admin.server.createCommandSourceStack(), "unban " + artwork.hash());
+            send(uploader, new Packets.UploadStart(4, artwork, "game test", false, 1, 1, file.length, 0));
+        }).thenExecuteAfter(20, () -> send(uploader, new Packets.UploadChunk(file))).thenWaitUntil(() -> {
+            helper.assertTrue(find(uploader) != null, "The image can not be uploaded after unbanning it");
+        }).thenExecute(() -> {
+            // 8. Delete everything of the player
+            run(admin.server.createCommandSourceStack(), "delete_player " + uploader.getUUID());
+            helper.assertTrue(find(uploader) != null, "The images are deleted without a confirmation");
+            run(admin.server.createCommandSourceStack(), "delete_player " + uploader.getUUID() + " confirm");
+            helper.assertTrue(find(uploader) == null, "The images of the player are still there");
+            run(admin.server.createCommandSourceStack(), "config reviewUploads default");
+            helper.assertTrue(!Config.server().reviewUploads, "The setting can not be reset");
+            admin.server.getPlayerList().getOps().remove(admin.getGameProfile());
+            painting.discard();
+            List.of(uploader, guest, admin).forEach(ServerGameTest::leave);
+        }).thenSucceed();
+    }
+
+    /**
+     * Helper to check whether a player can see the command for moderators
+     */
+    private static boolean hasCommand(ServerPlayer player) {
+        return player.server.getCommands().getDispatcher().getRoot().getChild(ServerCommands.NAME).canUse(player.createCommandSourceStack());
+    }
+
+    /**
+     * Use the command for moderators
+     * @param text Everything behind its name
+     * @return     the answers in the language of the server
+     */
+    private static List<String> run(CommandSourceStack source, String text) {
+        List<String> answers = new ArrayList<>();
+        source.getServer().getCommands().performPrefixedCommand(source.withSource(new CommandSource() {
+            /**
+             * Remember the answer
+             */
+            @Override
+            public void sendSystemMessage(Component message) {
+                answers.add(message.getString());
+            }
+
+            /**
+             * We want to know the results
+             */
+            @Override
+            public boolean acceptsSuccess() {
+                return true;
+            }
+
+            /**
+             * We want to know the errors
+             */
+            @Override
+            public boolean acceptsFailure() {
+                return true;
+            }
+
+            /**
+             * Nobody else has to know about this test
+             */
+            @Override
+            public boolean shouldInformAdmins() {
+                return false;
+            }
+        }), "/" + ServerCommands.NAME + " " + text);
+        return answers;
+    }
+
+    /**
+     * Helper to check whether there are files of an unfinished upload
+     */
+    private static boolean isUploading(Path folder) {
+        Path temporary = folder.resolve("uploading");
+        if (!Files.isDirectory(temporary)) return false;
+
+        try (Stream<Path> files = Files.list(temporary)) {
+            return files.findAny().isPresent();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     /**

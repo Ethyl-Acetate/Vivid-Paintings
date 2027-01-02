@@ -53,6 +53,18 @@ configure([project(':fabric'), project(':neoforge')]) {
 
     repositories {
         maven { url = 'https://maven.parchmentmc.org/' }
+        // Mod Menu
+        maven {
+            url = 'https://maven.terraformersmc.com/releases/'
+            content { includeGroup 'com.terraformersmc' }
+        }
+        // Configured is only published as files
+        ivy {
+            url = 'https://github.com/MrCrayfish/Configured/releases/download/'
+            patternLayout { artifact 'v[revision]/[module]-[revision]-signed.[ext]' }
+            metadataSources { artifact() }
+            content { includeGroup 'com.mrcrayfish.configured' }
+        }
     }
 
     // Both loaders compile the shared sources directly, so there is no separate common jar

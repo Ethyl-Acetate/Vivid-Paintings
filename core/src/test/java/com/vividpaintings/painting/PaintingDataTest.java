@@ -24,7 +24,7 @@ class PaintingDataTest {
     private static final PaintingStyle STYLE = PaintingStyle.DEFAULT.withSize(3, 2).withOffset(5, -3).withGlow(PaintingStyle.Glow.IMAGE);
 
     private static final PaintingData PLACED = PaintingData.DEFAULT.withUpgrade(PaintingData.Upgrade.GLOWING)
-            .withPicture(new GalleryEntry(new UUID(7, 8), IMAGE, "name", new UUID(5, 6), "Carol", false, 1, 1, Collections.emptyList(), 0, 1, 0))
+            .withPicture(new GalleryEntry(new UUID(7, 8), IMAGE, "name", new UUID(5, 6), "Carol", false, false, 1, 1, Collections.emptyList(), 0, 1, 0))
             .withStyle(STYLE).withOwner(new UUID(1, 2), "Alice\n");
 
     /**

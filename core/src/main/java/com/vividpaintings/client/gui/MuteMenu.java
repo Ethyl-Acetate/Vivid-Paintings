@@ -58,7 +58,7 @@ public class MuteMenu extends Menu {
 
         // 2. The painting the player looks at
         if (painting != null && !painting.state().artwork().isBlank()) {
-            addPainting(list, left, listTop, (total - 4) / 2);
+            addPainting(list, left, listTop, (total - 8) / 3);
             listTop += 28;
         }
 
@@ -103,6 +103,10 @@ public class MuteMenu extends Menu {
             host.rebuild();
         }).setHint(possible ? Text.of("mute_uploader_hint", data.uploaderName()) : Text.of("mute_uploader_impossible"))
                 .setEnabled(possible || uploaderMuted);
+
+        // Muting only helps this player, so also offer to do something for everyone
+        host.button(left + 2 * (buttonWidth + 4), y, buttonWidth, Text.of("report"), () -> open(new ReportMenu(this, painting, null)))
+                .setHint(Text.of("report_hint")).setEnabled(!data.uploader().equals(PaintingClient.platform().playerId()));
     }
 
     /**

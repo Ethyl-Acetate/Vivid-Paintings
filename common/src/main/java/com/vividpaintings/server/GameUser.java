@@ -85,6 +85,17 @@ public record GameUser(MinecraftServer server, GameProfile profile) implements U
         }
     }
 
+    /**
+     * Show a message above the hotbar
+     */
+    @Override
+    public void showMessage(String message, Object... arguments) {
+        ServerPlayer player = player();
+        if (player != null) {
+            player.displayClientMessage(Component.translatable(VividPaintings.MOD_ID + ".message." + message, arguments), true);
+        }
+    }
+
     @Override
     public boolean sees(String file) {
         ServerPlayer player = player();

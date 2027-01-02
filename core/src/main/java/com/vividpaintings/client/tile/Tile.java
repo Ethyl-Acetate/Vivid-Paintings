@@ -41,6 +41,13 @@ public final class Tile {
         return state == State.READY;
     }
 
+    /**
+     * Check whether the tile will never be visible, because its file is damaged
+     */
+    public boolean isFailed() {
+        return state == State.FAILED;
+    }
+
     public AtlasTexture texture() {
         return page.texture;
     }

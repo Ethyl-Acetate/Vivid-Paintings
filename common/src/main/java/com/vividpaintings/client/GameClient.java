@@ -101,6 +101,12 @@ public final class GameClient implements ClientPlatform {
     }
 
     @Override
+    public Connection connection() {
+        if (minecraft.getConnection() == null) return Connection.NONE;
+        return Platform.get().canSendToServer() ? Connection.CONNECTED : Connection.UNSUPPORTED;
+    }
+
+    @Override
     public AtlasTexture createTexture(int index, int size) {
         return new PageTexture(index, size);
     }

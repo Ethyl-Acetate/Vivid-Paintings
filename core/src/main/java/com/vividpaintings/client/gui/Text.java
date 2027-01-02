@@ -9,13 +9,14 @@ import java.util.List;
  * Describes a text
  * @param value      A translation key, or the text itself
  * @param translated Whether `value` is a translation key
- * @param arguments  Inserted into the translated text
+ * @param arguments  Inserted into the translated text, they can also be a `Text`
  * @param color      The color as `0xAARRGGBB`, only used where a widget or a tooltip chooses no color
  */
 public record Text(String value, boolean translated, List<Object> arguments, int color) {
     public static final int WHITE = 0xFFFFFFFF;
     public static final int GRAY = 0xFFAAAAAA;
     public static final int RED = 0xFFFF6060;
+    public static final int YELLOW = 0xFFFFE060;
 
     // For everything that worked
     public static final int GREEN = 0xFF60D060;
@@ -25,6 +26,13 @@ public record Text(String value, boolean translated, List<Object> arguments, int
      */
     public static Text of(String key, Object... arguments) {
         return new Text(VividPaintings.MOD_ID + ".gui." + key, true, List.of(arguments), WHITE);
+    }
+
+    /**
+     * Create the name or the description of a setting
+     */
+    static Text config(String key) {
+        return new Text(VividPaintings.MOD_ID + ".config." + key, true, List.of(), WHITE);
     }
 
     /**

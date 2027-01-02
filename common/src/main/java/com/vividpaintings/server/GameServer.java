@@ -19,6 +19,14 @@ public record GameServer(MinecraftServer server) implements ServerPlatform {
         server.execute(task);
     }
 
+    /**
+     * Players only see the commands they are allowed to use, this depends on the permission levels
+     */
+    @Override
+    public void settingsChanged() {
+        server.getPlayerList().getPlayers().forEach(server.getCommands()::sendCommands);
+    }
+
     @Override
     public List<GameUser> users() {
         return server.getPlayerList().getPlayers().stream().map(GameUser::new).toList();

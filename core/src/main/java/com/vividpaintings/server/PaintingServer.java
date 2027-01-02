@@ -2,6 +2,7 @@
 package com.vividpaintings.server;
 
 import com.vividpaintings.Config;
+import com.vividpaintings.ConfigOption;
 import com.vividpaintings.VividPaintings;
 import com.vividpaintings.data.Names;
 import com.vividpaintings.network.Packet;
@@ -18,10 +19,14 @@ import com.vividpaintings.painting.Wand;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.function.IntConsumer;
 
 /**
  * Must only be used on the main thread of the server
@@ -38,6 +43,8 @@ public final class PaintingServer {
     private final PlayerLists lists;
     private final UploadManager uploads;
     private final DownloadManager downloads;
+    private final Moderation moderation;
+    private final ServerCommands commands = new ServerCommands(this);
     private final Map<UUID, Session> sessions = new HashMap<>();
 
     /**
@@ -48,6 +55,7 @@ public final class PaintingServer {
         private User user;
         private Packets.GalleryRequest request; // The last request for a page that could not be answered yet
         private boolean warned; // Whether we already complained about invalid packets
+        private boolean watchesConfig; // Whether to tell them about changed settings
 
         private Session(RateLimiter limiter) {
             this.limiter = limiter;
@@ -63,9 +71,11 @@ public final class PaintingServer {
         this.lists = new PlayerLists(platform.directory().resolve("players"), store.disk());
         this.uploads = new UploadManager(this, platform, store, gallery);
         this.downloads = new DownloadManager(this, store, gallery);
+        this.moderation = new Moderation(this, platform, store, gallery);
         // Nothing can be cleaned up without a list of what is needed
         if (exists && !gallery.isLocked()) {
-            store.deleteUnused(gallery.files());
+            store.deleteUnused(gallery.files(), count -> {
+            });
         }
     }
 
@@ -101,6 +111,24 @@ public final class PaintingServer {
 
     public ImageStore store() {
         return store;
+    }
+
+    public Moderation moderation() {
+        return moderation;
+    }
+
+    ServerCommands commands() {
+        return commands;
+    }
+
+    /**
+     * Delete all image files that do not belong to a picture of the gallery
+     * @param done Gets the number of deleted files as soon as it is finished
+     */
+    void cleanUp(IntConsumer done) {
+        Set<String> needed = gallery.files();
+        needed.addAll(uploads.files());
+        store.deleteUnused(needed, count -> platform.execute(() -> done.accept(count)));
     }
 
     /**
@@ -184,7 +212,7 @@ public final class PaintingServer {
             }
         } else if (packet instanceof Packets.GalleryEdit p) {
             if (limiter.allows(RateLimiter.Kind.EDIT_GALLERY)) {
-                editGallery(user, p);
+                moderation.edit(user, p);
             } else {
                 user.showError("too_fast");
             }
@@ -197,6 +225,28 @@ public final class PaintingServer {
         } else if (packet instanceof Packets.Favorite p) {
             if (limiter.allows(RateLimiter.Kind.FAVORITE)) {
                 setFavorite(user, p);
+            } else {
+                user.showError("too_fast");
+            }
+        } else if (packet instanceof Packets.Report p) {
+            String error = limiter.allows(RateLimiter.Kind.REPORT) ? moderation.report(user, p) : "too_fast";
+            user.send(Protocol.encode(new Packets.ReportResult(error)));
+        } else if (packet instanceof Packets.ReviewRequest p) {
+            if (limiter.allows(RateLimiter.Kind.REVIEW)) {
+                moderation.sendPage(user, p);
+            }
+        } else if (packet instanceof Packets.Unban p) {
+            if (limiter.allows(RateLimiter.Kind.EDIT_GALLERY) && user.hasPermission(Permission.DELETE_OTHERS)) {
+                moderation.unban(Operator.of(user), p.hash());
+            }
+        } else if (packet instanceof Packets.ConfigRequest) {
+            if (limiter.allows(RateLimiter.Kind.CONFIG)) {
+                session.watchesConfig = true;
+                sendConfig(user);
+            }
+        } else if (packet instanceof Packets.ConfigChange p) {
+            if (limiter.allows(RateLimiter.Kind.CONFIG)) {
+                changeConfig(user, p);
             } else {
                 user.showError("too_fast");
             }
@@ -225,10 +275,6 @@ public final class PaintingServer {
         return user.hasPermission(Permission.UPLOAD);
     }
 
-    private static boolean isModerator(User user) {
-        return user.hasPermission(Permission.MODERATE);
-    }
-
     /**
      * Helper to check whether a player can change a painting, and to tell them if not
      */
@@ -253,8 +299,8 @@ public final class PaintingServer {
     /**
      * Helper to check whether a player can see and use a picture of the gallery
      */
-    private static boolean canUse(User user, GalleryEntry entry) {
-        return !entry.hidden() || entry.owner().equals(user.id()) || isModerator(user);
+    static boolean canUse(User user, GalleryEntry entry) {
+        return entry.isPublic() || entry.owner().equals(user.id()) || Moderation.isModerator(user);
     }
 
     /**
@@ -265,8 +311,17 @@ public final class PaintingServer {
         // It was deleted, even if old paintings still try to show it
         if (entries.isEmpty()) return false;
 
-        // Hidden pictures are still visible on paintings
-        return entries.stream().anyMatch(entry -> canUse(user, entry)) || user.sees(file);
+        // Hidden pictures are still visible on paintings, but not if nobody reviewed them yet
+        return entries.stream().anyMatch(entry -> canUse(user, entry)) ||
+               entries.stream().anyMatch(entry -> !entry.pending()) && user.sees(file);
+    }
+
+    /**
+     * Take a file away from a player who is not allowed to see it anymore
+     */
+    void revoke(User user, String file) {
+        downloads.cancel(user.id(), file);
+        DownloadManager.sendGone(user, file);
     }
 
     /**
@@ -284,7 +339,7 @@ public final class PaintingServer {
      * A helper function to send one page of the gallery
      */
     private void sendPage(User user, Packets.GalleryRequest request) {
-        boolean moderator = isModerator(user);
+        boolean moderator = Moderation.isModerator(user);
         List<UUID> favorites = lists.favorites(user.id());
         List<UUID> listed = request.search().tab() == GallerySearch.Tab.RECENT ? lists.recent(user.id()) : favorites;
         List<GalleryEntry> found = gallery.search(user.id(), moderator, request.search(), listed);
@@ -294,41 +349,66 @@ public final class PaintingServer {
         List<GalleryEntry> entries = found.subList(page * size, Math.min(found.size(), (page + 1) * size));
         user.send(Protocol.encode(new Packets.GalleryPage(entries, entries.stream().map(GalleryEntry::id).filter(favorites::contains).toList(),
                 gallery.tags(user.id(), moderator, Packets.GalleryPage.MAX_TAGS), page, pages, canUpload(user), moderator,
-                user.hasPermission(Permission.DELETE_OTHERS), Config.server().limits())));
+                user.hasPermission(Permission.DELETE_OTHERS), moderator ? moderation.openCases() : 0, Config.server().limits())));
     }
 
     /**
-     * A helper function to hide, show or delete a gallery entry
+     * A helper function to send the settings of the server to a player who wants to change them
      */
-    private void editGallery(User user, Packets.GalleryEdit edit) {
-        GalleryEntry entry = gallery.get(edit.entry());
-        if (entry == null) return;
+    private void sendConfig(User user) {
+        boolean allowed = user.hasPermission(Permission.CONFIGURE);
+        List<Packets.Setting> values = new ArrayList<>();
+        if (allowed) {
+            for (ConfigOption option : ConfigOption.SERVER) {
+                values.add(new Packets.Setting(option.name(), ConfigOption.format(option.get(Config.current()))));
+            }
+        }
+        user.send(Protocol.encode(new Packets.ServerConfig(allowed, values)));
+    }
 
-        boolean allowed = edit.action() == Packets.GalleryEdit.Action.DELETE ? user.hasPermission(Permission.DELETE_OTHERS) : isModerator(user);
-        if (!entry.owner().equals(user.id()) && !(allowed && canUse(user, entry))) {
-            VividPaintings.LOGGER.warn("{} tried to change picture {} without permission", nameOf(user), entry.id());
+    /**
+     * A helper function to handle that a player wants to change settings of the server
+     */
+    private void changeConfig(User user, Packets.ConfigChange change) {
+        if (!user.hasPermission(Permission.CONFIGURE)) {
+            VividPaintings.LOGGER.warn("{} ({}) tried to change the settings without permission", nameOf(user), user.id());
+            user.showError("config_forbidden");
             return;
         }
-        if (gallery.isLocked()) {
-            user.showError("gallery_damaged");
-            return;
+
+        Map<ConfigOption, Object> values = new LinkedHashMap<>();
+        for (Packets.Setting setting : change.values()) {
+            ConfigOption option = ConfigOption.find(ConfigOption.SERVER, setting.name());
+            Object value = option == null ? null : option.parse(setting.value());
+            // The menu already checks this, so it is either a bug or a faked packet
+            if (value == null) {
+                user.showError("config_invalid", setting.name());
+                return;
+            }
+            values.put(option, value);
+        }
+        changeConfig(Operator.of(user), values);
+    }
+
+    /**
+     * Change settings of the server, they have an effect right away
+     */
+    void changeConfig(Operator operator, Map<ConfigOption, Object> values) {
+        // 1. Write everything that really changes to the log
+        for (Map.Entry<ConfigOption, Object> entry : values.entrySet()) {
+            Object previous = entry.getKey().get(Config.current());
+            if (!previous.equals(entry.getValue())) {
+                VividPaintings.LOGGER.info("{} ({}) changed the setting {} from {} to {}", operator.name(), operator.id(),
+                        entry.getKey().name(), ConfigOption.format(previous), ConfigOption.format(entry.getValue()));
+            }
         }
 
-        switch (edit.action()) {
-            case HIDE -> gallery.put(entry.withHidden(true));
-            case SHOW -> gallery.put(entry.withHidden(false));
-            case DELETE -> {
-                gallery.remove(entry.id());
-                VividPaintings.LOGGER.info("{} deleted picture '{}' of {}", nameOf(user), entry.name(), entry.ownerName());
-
-                // The files can only be removed once nobody else uploaded the same image
-                for (String file : entry.artwork().files()) {
-                    if (deleteIfUnused(file)) {
-                        for (User other : platform.users()) {
-                            DownloadManager.sendGone(other, file);
-                        }
-                    }
-                }
+        // 2. Change them, and tell everyone who could have the menu open
+        Config.change(values);
+        platform.settingsChanged();
+        for (Session session : sessions.values()) {
+            if (session.watchesConfig) {
+                sendConfig(session.user);
             }
         }
     }
@@ -340,8 +420,8 @@ public final class PaintingServer {
         GalleryEntry entry = gallery.get(update.entry());
         if (entry == null) return;
 
-        if (!entry.owner().equals(user.id()) && !isModerator(user)) {
-            VividPaintings.LOGGER.warn("{} tried to change picture {} without permission", nameOf(user), entry.id());
+        if (!entry.owner().equals(user.id()) && !Moderation.isModerator(user)) {
+            VividPaintings.LOGGER.warn("{} ({}) tried to change picture {} without permission", nameOf(user), user.id(), entry.id());
             return;
         }
         if (gallery.isLocked()) {
@@ -352,7 +432,7 @@ public final class PaintingServer {
         GalleryEntry changed = entry.withInfo(update.name(), update.width(), update.height(), update.tags());
         if (changed.equals(entry)) return;
         gallery.put(changed);
-        VividPaintings.LOGGER.info("{} changed picture '{}' of {}, its name is '{}' now", nameOf(user), entry.name(), entry.ownerName(), changed.name());
+        Operator.of(user).log("changed the information of '" + entry.name() + "', now it is", changed);
     }
 
     /**

@@ -4,20 +4,26 @@ package com.vividpaintings;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonParseException;
+import com.vividpaintings.data.Json;
 import com.vividpaintings.image.ImageLimits;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.List;
+import java.util.Map;
 
 public final class Config {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
-    // More would take too long, as all positions around the painting are checked
-    private static final int MAX_AVOID_BLOCKS = 8;
-
     private static Config instance = new Config();
-    private static Path directory; // Null in unit tests
+    private static Path file; // Null in unit tests
+    private static boolean damaged; // Whether the file could not be read, then it is kept for the player
+
+    // Called after every change, the client has to adapt to some of them
+    private static Runnable listener = () -> {
+    };
 
     public Server server = new Server();
     public Client client = new Client();
@@ -26,6 +32,7 @@ public final class Config {
      * Settings that are used by the server, or by the host of a singleplayer world
      */
     public static final class Server {
+        public boolean reviewUploads = false; // Whether a moderator has to approve new images before others can see them
         public int maxImageSide = 8192; // In pixels
         public int maxMegapixels = 50; // Width times height, in millions
         public int maxFileMegabytes = 64;
@@ -37,6 +44,7 @@ public final class Config {
         public int editOthersPermissionLevel = 2;
         public int deleteOthersPermissionLevel = 2;
         public int moderatorPermissionLevel = 2;
+        public int configurePermissionLevel = 2; // For changing these settings in the game
         public double megabytesPerSecondPerPlayer = 4;
         public double megabytesPerSecondTotal = 20;
         public int maxAvoidBlocks = 2; // How far a painting is moved to find enough space for a new size
@@ -68,19 +76,43 @@ public final class Config {
     }
 
     /**
+     * Get all settings, only needed together with a `ConfigOption`
+     */
+    public static Config current() {
+        return instance;
+    }
+
+    /**
+     * Set what has to happen after every change
+     */
+    public static void onChange(Runnable task) {
+        listener = task;
+    }
+
+    /**
+     * Change settings and save them
+     * <br>In singleplayer worlds the client and the server could do this at the same time
+     */
+    public static synchronized void change(Map<ConfigOption, Object> values) {
+        values.forEach((option, value) -> option.set(instance, value));
+        save();
+        listener.run();
+    }
+
+    /**
      * Get the path of another file with settings
      * @param name Added to the name of this mod
      * @return     the path, null if nothing can be saved because the game is not running
      */
     public static Path file(String name) {
-        return directory == null ? null : directory.resolve(VividPaintings.MOD_ID + "_" + name + ".json");
+        return file == null ? null : file.resolveSibling(VividPaintings.MOD_ID + "_" + name + ".json");
     }
 
     /**
      * Load the settings, missing ones are added to the file
      */
     static void load(Path path) {
-        directory = path.getParent();
+        file = path;
         try {
             if (Files.exists(path)) {
                 Config loaded = GSON.fromJson(Files.readString(path), Config.class);
@@ -89,14 +121,32 @@ public final class Config {
                 }
             }
             instance.repair();
-            Files.createDirectories(path.getParent());
-            Files.writeString(path, GSON.toJson(instance));
+            save();
         } catch (JsonParseException e) {
             // Do not overwrite the file, so the player can fix the typo
             VividPaintings.LOGGER.error("The config file {} is damaged, using default settings", path, e);
             instance = new Config();
+            damaged = true;
         } catch (IOException e) {
             VividPaintings.LOGGER.error("Could not access the config file {}", path, e);
+        }
+    }
+
+    /**
+     * A helper function to write the file, this is so small that it does not have to happen in the background
+     */
+    private static void save() {
+        if (file == null) return;
+
+        try {
+            // Someone changed a setting in the game, so it has to be saved. But they can still repair the old file
+            if (damaged) {
+                Files.move(file, file.resolveSibling(file.getFileName() + ".damaged"), StandardCopyOption.REPLACE_EXISTING);
+                damaged = false;
+            }
+            Json.replace(file, GSON.toJson(instance));
+        } catch (IOException e) {
+            VividPaintings.LOGGER.error("Could not save the config file {}", file, e);
         }
     }
 
@@ -110,17 +160,8 @@ public final class Config {
         if (client == null) {
             client = new Client();
         }
-        server.maxImageSide = Math.clamp(server.maxImageSide, 16, ImageLimits.MAX_SIDE);
-        server.maxFileMegabytes = Math.clamp(server.maxFileMegabytes, 1, 1024);
-        server.maxMegapixels = Math.clamp(server.maxMegapixels, 1, 1000);
-        server.maxMegabytesPerPlayer = Math.max(server.maxMegabytesPerPlayer, 1);
-        server.maxMegabytesTotal = Math.max(server.maxMegabytesTotal, 1);
-        server.maxImagesPerPlayer = Math.max(server.maxImagesPerPlayer, 0);
-        server.megabytesPerSecondPerPlayer = Math.max(server.megabytesPerSecondPerPlayer, 0.05);
-        server.megabytesPerSecondTotal = Math.max(server.megabytesPerSecondTotal, 0.05);
-        server.maxAvoidBlocks = Math.clamp(server.maxAvoidBlocks, 0, MAX_AVOID_BLOCKS);
-        client.videoMemoryMegabytes = Math.clamp(client.videoMemoryMegabytes, 64, 8192);
-        client.diskCacheMegabytes = Math.max(client.diskCacheMegabytes, 64);
-        client.tileUploadsPerFrame = Math.clamp(client.tileUploadsPerFrame, 1, 64);
+        for (List<ConfigOption> options : List.of(ConfigOption.SERVER, ConfigOption.CLIENT)) {
+            options.forEach(option -> option.set(this, option.get(this)));
+        }
     }
 }

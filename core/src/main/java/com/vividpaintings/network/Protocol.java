@@ -10,7 +10,7 @@ import java.util.List;
 
 public final class Protocol {
     // Has to be increased together with every change of a packet, or of the answer that the other side waits for
-    public static final int VERSION = 7;
+    public static final int VERSION = 8;
 
     // The name of our network channel. Different versions have different channels, so they never try to understand each other
     public static final String CHANNEL = "v" + VERSION;
@@ -27,7 +27,12 @@ public final class Protocol {
             new Kind<>(Packets.GalleryUpdate.class, Packets.GalleryUpdate.SCHEMA),
             new Kind<>(Packets.Favorite.class, Packets.Favorite.SCHEMA),
             new Kind<>(Packets.EditPainting.class, Packets.EditPainting.SCHEMA),
-            new Kind<>(Packets.AttackPainting.class, Packets.AttackPainting.SCHEMA)
+            new Kind<>(Packets.AttackPainting.class, Packets.AttackPainting.SCHEMA),
+            new Kind<>(Packets.Report.class, Packets.Report.SCHEMA),
+            new Kind<>(Packets.ReviewRequest.class, Packets.ReviewRequest.SCHEMA),
+            new Kind<>(Packets.Unban.class, Packets.Unban.SCHEMA),
+            new Kind<>(Packets.ConfigRequest.class, Packets.ConfigRequest.SCHEMA),
+            new Kind<>(Packets.ConfigChange.class, Packets.ConfigChange.SCHEMA)
     );
     private static final List<Kind<?>> TO_CLIENT = List.of(
             new Kind<>(Packets.UploadProgress.class, Packets.UploadProgress.SCHEMA),
@@ -36,7 +41,12 @@ public final class Protocol {
             new Kind<>(Packets.FileGone.class, Packets.FileGone.SCHEMA),
             new Kind<>(Packets.GalleryPage.class, Packets.GalleryPage.SCHEMA),
             new Kind<>(Packets.PaintingEdited.class, Packets.PaintingEdited.SCHEMA),
-            new Kind<>(Packets.OpenMenu.class, Packets.OpenMenu.SCHEMA)
+            new Kind<>(Packets.OpenMenu.class, Packets.OpenMenu.SCHEMA),
+            new Kind<>(Packets.FileAvailable.class, Packets.FileAvailable.SCHEMA),
+            new Kind<>(Packets.ReportResult.class, Packets.ReportResult.SCHEMA),
+            new Kind<>(Packets.ReviewPage.class, Packets.ReviewPage.SCHEMA),
+            new Kind<>(Packets.OpenReview.class, Packets.OpenReview.SCHEMA),
+            new Kind<>(Packets.ServerConfig.class, Packets.ServerConfig.SCHEMA)
     );
 
     /**

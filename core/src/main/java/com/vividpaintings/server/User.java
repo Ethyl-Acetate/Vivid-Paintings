@@ -29,6 +29,13 @@ public interface User {
     void showError(String error, Object... arguments);
 
     /**
+     * Show a short message above the hotbar that is not about an error
+     * @param message   The name of a message, its text is `vividpaintings.message.` followed by this name
+     * @param arguments Inserted into the text
+     */
+    void showMessage(String message, Object... arguments);
+
+    /**
      * Check whether a painting that uses a file is close enough to be visible
      * @param file The hash of the original or of the preview
      */

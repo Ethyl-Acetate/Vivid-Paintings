@@ -18,6 +18,7 @@ import com.vividpaintings.server.User;
 import com.vividpaintings.server.WorldPainting;
 
 import java.io.IOException;
+import java.nio.IntBuffer;
 import java.nio.file.Path;
 import java.util.Collection;
 import java.util.Collections;
@@ -38,6 +39,8 @@ public final class TestClient implements ClientPlatform {
     private final Set<Permission> forbidden = EnumSet.noneOf(Permission.class);
     private final Queue<byte[]> lateResults = new ConcurrentLinkedQueue<>(); // Results of uploads that are still on their way
     private boolean delayed;
+    private int level; // The permission level of the player
+    private Connection connection = Connection.CONNECTED;
     private Menu menu;
     private long time;
 
@@ -150,11 +153,11 @@ public final class TestClient implements ClientPlatform {
         }
 
         /**
-         * The player is no operator, and a test can forbid even more
+         * The player is no operator at first, and a test can forbid even more
          */
         @Override
         public boolean hasPermission(Permission permission) {
-            return permission.level() == 0 && !forbidden.contains(permission);
+            return permission.level() <= level && !forbidden.contains(permission);
         }
 
         /**
@@ -183,6 +186,13 @@ public final class TestClient implements ClientPlatform {
          */
         @Override
         public void showError(String error, Object... arguments) {
+        }
+
+        /**
+         * Nothing happens, the tests only check what the client shows
+         */
+        @Override
+        public void showMessage(String message, Object... arguments) {
         }
 
         /**
@@ -238,6 +248,28 @@ public final class TestClient implements ClientPlatform {
      */
     public void forbid(Permission permission) {
         forbidden.add(permission);
+    }
+
+    /**
+     * Make the player an operator, or a normal player again
+     */
+    public void setLevel(int value) {
+        level = value;
+    }
+
+    /**
+     * Pretend to be somewhere else, packets still arrive
+     */
+    public void setConnection(Connection value) {
+        connection = value;
+    }
+
+    /**
+     * Get the kind of server the player is on, a test can change it
+     */
+    @Override
+    public Connection connection() {
+        return connection;
     }
 
     /**
@@ -314,10 +346,11 @@ public final class TestClient implements ClientPlatform {
     }
 
     /**
-     * Nothing is drawn here, so there are no frames
+     * A frame ends with the next tick
      */
     @Override
     public void afterFrame(Runnable task) {
+        tasks.add(task);
     }
 
     /**
@@ -330,11 +363,25 @@ public final class TestClient implements ClientPlatform {
     }
 
     /**
-     * There is no graphics card in a test
+     * There is no graphics card in a test, so all pixels are ignored
      */
     @Override
     public AtlasTexture createTexture(int index, int size) {
-        throw new UnsupportedOperationException("There is no graphics card in this test.");
+        return new AtlasTexture() {
+            /**
+             * Nothing happens
+             */
+            @Override
+            public void upload(int textureLevel, int x, int y, int width, int height, IntBuffer pixels) {
+            }
+
+            /**
+             * Nothing happens
+             */
+            @Override
+            public void delete() {
+            }
+        };
     }
 
     /**

@@ -20,7 +20,8 @@ import java.util.UUID;
  * @param name        The name chosen by its uploader
  * @param owner       UUID of the player who uploaded it
  * @param ownerName   Name of that player at the time of the upload
- * @param hidden      Whether only its uploader can see and use it
+ * @param hidden      Whether only its uploader can see and use it, others can still see it on paintings
+ * @param pending     Whether a moderator has to approve it first, until then others can not even see it on paintings
  * @param width       Suggested width in blocks
  * @param height      Suggested height in blocks
  * @param tags        Words that describe it, everyone can search for them
@@ -28,7 +29,7 @@ import java.util.UUID;
  * @param fileSize    Size of the original in bytes
  * @param previewSize Size of the preview in bytes, 0 if there is none
  */
-public record GalleryEntry(UUID id, Artwork artwork, String name, UUID owner, String ownerName, boolean hidden,
+public record GalleryEntry(UUID id, Artwork artwork, String name, UUID owner, String ownerName, boolean hidden, boolean pending,
                            int width, int height, List<String> tags, long created, int fileSize, int previewSize) {
     // The maximum length of a name
     public static final int MAX_NAME = 100;
@@ -49,6 +50,7 @@ public record GalleryEntry(UUID id, Artwork artwork, String name, UUID owner, St
             .require("Owner", Type.uuid(), GalleryEntry::owner)
             .add("OwnerName", Type.name(Names.MAX_PLAYER), "?", GalleryEntry::ownerName)
             .add("Hidden", Type.bool(), false, GalleryEntry::hidden)
+            .add("Pending", Type.bool(), false, GalleryEntry::pending)
             .add("Width", Type.integer(1, PaintingStyle.MAX_SIZE), 1, GalleryEntry::width)
             .add("Height", Type.integer(1, PaintingStyle.MAX_SIZE), 1, GalleryEntry::height)
             .add("Tags", Type.list(Type.name(MAX_TAG), MAX_TAGS), Collections.emptyList(), GalleryEntry::tags)
@@ -56,7 +58,7 @@ public record GalleryEntry(UUID id, Artwork artwork, String name, UUID owner, St
             .require("FileSize", Type.integer(1, Integer.MAX_VALUE), GalleryEntry::fileSize)
             .require("PreviewSize", Type.integer(0, Integer.MAX_VALUE), GalleryEntry::previewSize)
             .build(v -> new GalleryEntry(v.next(), v.next(), v.next(), v.next(), v.next(), v.next(),
-                    v.next(), v.next(), v.next(), v.next(), v.next(), v.next()));
+                    v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next()));
 
     /**
      * Constructor
@@ -70,7 +72,21 @@ public record GalleryEntry(UUID id, Artwork artwork, String name, UUID owner, St
      * Create a copy with a different visibility
      */
     public GalleryEntry withHidden(boolean value) {
-        return new GalleryEntry(id, artwork, name, owner, ownerName, value, width, height, tags, created, fileSize, previewSize);
+        return new GalleryEntry(id, artwork, name, owner, ownerName, value, pending, width, height, tags, created, fileSize, previewSize);
+    }
+
+    /**
+     * Create a copy that waits for a review, or that does not wait for one anymore
+     */
+    public GalleryEntry withPending(boolean value) {
+        return new GalleryEntry(id, artwork, name, owner, ownerName, hidden, value, width, height, tags, created, fileSize, previewSize);
+    }
+
+    /**
+     * Check whether everyone can find and use it
+     */
+    public boolean isPublic() {
+        return !hidden && !pending;
     }
 
     /**
@@ -78,8 +94,8 @@ public record GalleryEntry(UUID id, Artwork artwork, String name, UUID owner, St
      * @param newName The new name, nothing changes if it is empty
      */
     public GalleryEntry withInfo(String newName, int newWidth, int newHeight, List<String> newTags) {
-        return new GalleryEntry(id, artwork, newName.isEmpty() ? name : newName, owner, ownerName, hidden, newWidth, newHeight, newTags,
-                created, fileSize, previewSize);
+        return new GalleryEntry(id, artwork, newName.isEmpty() ? name : newName, owner, ownerName, hidden, pending,
+                newWidth, newHeight, newTags, created, fileSize, previewSize);
     }
 
     /**

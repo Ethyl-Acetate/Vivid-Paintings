@@ -43,13 +43,17 @@ public final class Json {
         }
     }
 
+    public static void save(Path path, Tree tree) throws IOException {
+        replace(path, write(tree));
+    }
+
     /**
      * Replace a file, if anything goes wrong the old one stays intact
      */
-    public static void save(Path path, Tree tree) throws IOException {
+    public static void replace(Path path, String text) throws IOException {
         Files.createDirectories(path.getParent());
         Path temporary = path.resolveSibling(path.getFileName() + ".tmp");
-        Files.write(temporary, write(tree).getBytes(StandardCharsets.UTF_8));
+        Files.write(temporary, text.getBytes(StandardCharsets.UTF_8));
         Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING);
     }
 

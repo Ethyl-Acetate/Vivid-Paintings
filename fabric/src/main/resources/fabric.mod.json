@@ -8,7 +8,8 @@
   "environment": "*",
   "entrypoints": {
     "main": ["com.vividpaintings.fabric.VividPaintingsFabric"],
-    "client": ["com.vividpaintings.fabric.VividPaintingsFabricClient"]
+    "client": ["com.vividpaintings.fabric.VividPaintingsFabricClient"],
+    "modmenu": ["com.vividpaintings.fabric.ModMenuSupport"]
   },
   "mixins": ["${mod_id}.mixins.json"],
   "depends": {
@@ -16,5 +17,10 @@
     "minecraft": "~${minecraft_version}",
     "fabricloader": ">=${fabric_loader}",
     "fabric-api": "*"
+  },
+  "custom": {
+    "configured": {
+      "providers": ["com.vividpaintings.configured.ConfiguredSupport"]
+    }
   }
 }

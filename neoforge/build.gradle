@@ -67,6 +67,12 @@ neoForge {
 }
 
 dependencies {
+    // Only needed to compile against it, the game also works without it
+    compileOnly "com.mrcrayfish.configured:configured-neoforge:${configured_version}"
+    if (project.hasProperty('configMods')) {
+        runtimeOnly "com.mrcrayfish.configured:configured-neoforge:${configured_version}"
+    }
+
     bundled.each {
         jarJar(implementation(additionalRuntimeClasspath("${it}:${twelvemonkeys_version}")))
     }

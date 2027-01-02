@@ -1,9 +1,14 @@
 // `PaintingClient.java`: The entry point of the client side, handles packets and everything else that comes from outside
 package com.vividpaintings.client;
 
+import com.vividpaintings.Config;
+import com.vividpaintings.ConfigOption;
 import com.vividpaintings.VividPaintings;
+import com.vividpaintings.client.gui.ConfigMenu;
 import com.vividpaintings.client.gui.GalleryMenu;
 import com.vividpaintings.client.gui.MuteMenu;
+import com.vividpaintings.client.gui.ReportMenu;
+import com.vividpaintings.client.gui.ReviewMenu;
 import com.vividpaintings.client.gui.StyleEditor;
 import com.vividpaintings.client.gui.StyleMenu;
 import com.vividpaintings.client.tile.ClientImages;
@@ -20,6 +25,9 @@ public final class PaintingClient {
     // The painting that the player moves with a wand, null if there is none
     private static PaintingDrag drag;
 
+    // The settings of the server, null if they were never requested
+    private static Packets.ServerConfig serverConfig;
+
     private PaintingClient() {
     }
 
@@ -28,6 +36,12 @@ public final class PaintingClient {
      */
     public static void start(ClientPlatform newPlatform) {
         platform = newPlatform;
+        // Commands of a singleplayer world change the settings on the thread of its server
+        Config.onChange(() -> {
+            if (platform != null) {
+                platform.execute(() -> ClientImages.get().configChanged());
+            }
+        });
     }
 
     public static ClientPlatform platform() {
@@ -54,12 +68,25 @@ public final class PaintingClient {
             ClientImages.get().receive(p);
         } else if (packet instanceof Packets.FileGone p) {
             ClientImages.get().gone(p.file());
+        } else if (packet instanceof Packets.FileAvailable p) {
+            ClientImages.get().available(p.file());
         } else if (packet instanceof Packets.UploadProgress p) {
             Uploader.onProgress(p);
         } else if (packet instanceof Packets.UploadResult p) {
             Uploader.onResult(p);
         } else if (packet instanceof Packets.GalleryPage p && platform.menu() instanceof GalleryMenu menu) {
             menu.show(p);
+        } else if (packet instanceof Packets.ReportResult p && platform.menu() instanceof ReportMenu menu) {
+            menu.show(p);
+        } else if (packet instanceof Packets.ReviewPage p && platform.menu() instanceof ReviewMenu menu) {
+            menu.show(p);
+        } else if (packet instanceof Packets.OpenReview) {
+            platform.open(new ReviewMenu(null));
+        } else if (packet instanceof Packets.ServerConfig p) {
+            serverConfig = p;
+            if (platform.menu() instanceof ConfigMenu menu) {
+                menu.refresh();
+            }
         } else if (packet instanceof Packets.PaintingEdited p) {
             if (platform.menu() != null) {
                 platform.menu().edited(p);
@@ -73,6 +100,37 @@ public final class PaintingClient {
                 openMenu(painting);
             }
         }
+    }
+
+    /**
+     * Ask the server for its settings. From then on it also tells us about every change
+     */
+    public static void requestServerConfig() {
+        if (platform.connection() == ClientPlatform.Connection.CONNECTED) {
+            send(new Packets.ConfigRequest());
+        }
+    }
+
+    /**
+     * Get the settings of the server, they have to be requested first
+     * @return the settings, null if they did not arrive yet
+     */
+    public static Packets.ServerConfig serverConfig() {
+        return serverConfig;
+    }
+
+    /**
+     * Get the value of a setting of the server
+     * @return the value, or the default if the server did not tell us a valid one
+     */
+    public static Object serverValue(ConfigOption option) {
+        if (serverConfig != null) {
+            for (Packets.Setting setting : serverConfig.values()) {
+                Object value = setting.name().equals(option.name()) ? option.parse(setting.value()) : null;
+                if (value != null) return value;
+            }
+        }
+        return option.fallback();
     }
 
     /**
@@ -128,6 +186,7 @@ public final class PaintingClient {
             UploadBatch.reset();
             Uploader.reset();
             drag = null;
+            serverConfig = null;
             GalleryMenu.reset();
             ClientImages.get().clear();
         });

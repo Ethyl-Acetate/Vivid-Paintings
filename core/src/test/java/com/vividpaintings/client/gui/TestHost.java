@@ -29,6 +29,7 @@ public final class TestHost implements MenuHost, Canvas {
         boolean enabled = true;
         Runnable onClick;
         IntConsumer onSlide;
+        Consumer<String> onType;
 
         /**
          * Constructor
@@ -86,6 +87,13 @@ public final class TestHost implements MenuHost, Canvas {
         public void slide(int value) {
             if (!enabled) throw new AssertionError("The widget " + label + " is disabled");
             onSlide.accept(value);
+        }
+
+        /**
+         * Replace the text in a text box
+         */
+        public void type(String value) {
+            onType.accept(value);
         }
 
         /**
@@ -176,7 +184,9 @@ public final class TestHost implements MenuHost, Canvas {
      */
     @Override
     public Control textBox(int x, int y, int boxWidth, int boxHeight, Text placeholder, int maxLength, String value, Consumer<String> onChange) {
-        return add(x, y, boxWidth, boxHeight, placeholder);
+        Widget widget = add(x, y, boxWidth, boxHeight, placeholder);
+        widget.onType = onChange;
+        return widget;
     }
 
     /**

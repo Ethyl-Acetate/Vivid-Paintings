@@ -47,6 +47,13 @@ public final class ClientImage {
     }
 
     /**
+     * Check whether the original can not be shown, the preview could still be visible
+     */
+    public boolean isOriginalMissing() {
+        return originalState == State.MISSING;
+    }
+
+    /**
      * Get the finest level that can be shown now
      * @return the level, -1 if nothing is available yet
      */

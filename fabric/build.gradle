@@ -27,6 +27,15 @@ dependencies {
     modImplementation "net.fabricmc:fabric-loader:${fabric_loader_version}"
     modImplementation "net.fabricmc.fabric-api:fabric-api:${fabric_api_version}"
 
+    // Only needed to compile against them, the game also works without them
+    def configMods = ["com.terraformersmc:modmenu:${modmenu_version}", "com.mrcrayfish.configured:configured-fabric:${configured_version}"]
+    configMods.each {
+        modCompileOnly(it) { transitive = false }
+        if (project.hasProperty('configMods')) {
+            modLocalRuntime(it) { transitive = false }
+        }
+    }
+
     bundled.each {
         include(implementation("${it}:${twelvemonkeys_version}"))
     }

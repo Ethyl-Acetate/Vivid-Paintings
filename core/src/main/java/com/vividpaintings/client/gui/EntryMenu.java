@@ -60,20 +60,33 @@ public class EntryMenu extends Menu {
             host.rebuild();
         }).setHint(Text.of("mute_uploader_hint", entry.ownerName())).setEnabled(!own || uploaderMuted);
 
-        // 2. Only for the uploader and moderators
+        // 2. Deleting can not be undone, so it takes two clicks. Moderators can also choose what exactly should be deleted
         y = height - 26;
-        host.button(left, y, buttonWidth, Text.of("edit_info"), () -> open(new EntryEditMenu(this, painting, entry))).setEnabled(own || moderator);
+        if (confirmDelete) {
+            host.button(left, y, buttonWidth, Text.of("action.delete.confirm").colored(Text.RED), () -> edit(Packets.GalleryEdit.Action.DELETE))
+                    .setHint(Text.of("action.delete.hint"));
+            host.button(second, y, buttonWidth, Text.of("action.purge").colored(Text.RED), () -> edit(Packets.GalleryEdit.Action.PURGE))
+                    .setHint(Text.of("action.purge.hint")).setEnabled(canDelete);
+            host.button(third, y, buttonWidth, Text.of("action.ban").colored(Text.RED), () -> edit(Packets.GalleryEdit.Action.BAN))
+                    .setHint(Text.of("action.ban.hint")).setEnabled(canDelete);
+            host.button(fourth, y, buttonWidth, Text.of("cancel"), () -> {
+                confirmDelete = false;
+                host.rebuild();
+            });
+            return;
+        }
+
+        // 3. Only the uploader and moderators can change it, everyone else can call a moderator
+        if (own || moderator) {
+            host.button(left, y, buttonWidth, Text.of("edit_info"), () -> open(new EntryEditMenu(this, painting, entry)));
+        } else {
+            host.button(left, y, buttonWidth, Text.of("report"), () -> open(new ReportMenu(this, painting, entry))).setHint(Text.of("report_hint"));
+        }
         host.button(second, y, buttonWidth, Text.of(entry.hidden() ? "make_public" : "make_hidden"),
                 () -> edit(entry.hidden() ? Packets.GalleryEdit.Action.SHOW : Packets.GalleryEdit.Action.HIDE)).setEnabled(own || moderator);
-
-        // Deleting can not be undone, so it takes two clicks
-        host.button(third, y, buttonWidth, confirmDelete ? Text.of("delete_confirm").colored(Text.RED) : Text.of("delete"), () -> {
-            if (confirmDelete) {
-                edit(Packets.GalleryEdit.Action.DELETE);
-            } else {
-                confirmDelete = true;
-                host.rebuild();
-            }
+        host.button(third, y, buttonWidth, Text.of("action.delete"), () -> {
+            confirmDelete = true;
+            host.rebuild();
         }).setEnabled(own || canDelete);
         host.button(fourth, y, buttonWidth, Text.of("back"), this::close);
     }
@@ -93,6 +106,8 @@ public class EntryMenu extends Menu {
         ImageView.drawEntry(canvas, entry, 20, 46, width - 40, height - 116);
         if (confirmDelete) {
             canvas.centeredText(Text.of("delete_warning"), width / 2, height - 64, Text.RED);
+        } else if (entry.pending()) {
+            canvas.centeredText(Text.of("pending_hint"), width / 2, height - 64, Text.YELLOW);
         }
     }
 }

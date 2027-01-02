@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.LongConsumer;
 
 /**
  * Must only be used on the render thread
@@ -364,15 +365,64 @@ public final class ClientImages {
     }
 
     /**
+     * Handle that we are allowed to see a file from now on
+     */
+    public void available(String file) {
+        for (ClientImage image : List.copyOf(images.values())) {
+            if (image.artwork.uses(file)) {
+                forgetMissing(image);
+            }
+        }
+    }
+
+    /**
      * Tell that an image was just prepared on this computer and is in the disk cache now
      */
     public void addLocal(Artwork artwork) {
         local.add(artwork);
         // It might have been deleted before
         ClientImage image = images.get(artwork);
-        if (image != null && image.isMissing()) {
+        if (image != null) {
+            forgetMissing(image);
+        }
+    }
+
+    /**
+     * A helper function to try again to load an image, but only if it is missing
+     */
+    private void forgetMissing(ClientImage image) {
+        if (image.isMissing()) {
             close(image);
-            images.remove(artwork);
+            images.remove(image.artwork);
+        }
+    }
+
+    /**
+     * Delete all images on the disk, also the ones of other servers. Everything that is still needed is downloaded again
+     * @param done Gets the number of bytes that are free now
+     */
+    public void clearCache(LongConsumer done) {
+        // Files that are in use can not be deleted. Images that are just arriving are left alone, as the server would not send them twice
+        for (ClientImage image : List.copyOf(images.values())) {
+            if (downloads.values().stream().noneMatch(download -> download.image == image)) {
+                close(image);
+                images.remove(image.artwork);
+            }
+        }
+        local.clear();
+        ImageFiles cache = files();
+        worker.execute(() -> {
+            long bytes = cache.clear();
+            PaintingClient.platform().execute(() -> done.accept(bytes));
+        });
+    }
+
+    /**
+     * Has to be called after the settings changed
+     */
+    public void configChanged() {
+        if (files != null) {
+            worker.execute(files::trim);
         }
     }
 

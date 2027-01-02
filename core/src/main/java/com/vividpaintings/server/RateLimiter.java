@@ -19,7 +19,10 @@ final class RateLimiter {
         EDIT_GALLERY(10, 2),
         FAVORITE(20, 5),
         EDIT_PAINTING(30, 12), // Sent repeatedly while moving a slider
-        ATTACK(10, 10);
+        ATTACK(10, 10),
+        REPORT(5, 0.1),
+        REVIEW(10, 4),
+        CONFIG(10, 2);
 
         private final double burst;
         private final double perSecond;

@@ -199,7 +199,7 @@ final class GalleryTest {
             for (int i = 0; i < PICTURES; i++) {
                 GalleryEntry entry = uploaded.get(i % uploaded.size());
                 UUID owner = new UUID(5, i % 9);
-                PaintingServer.get().gallery().put(new GalleryEntry(new UUID(9, i), entry.artwork(), "Picture " + i, owner, "Player" + i % 9, false,
+                PaintingServer.get().gallery().put(new GalleryEntry(new UUID(9, i), entry.artwork(), "Picture " + i, owner, "Player" + i % 9, false, false,
                         4, 2, List.of("landscape", "month " + i % 12), i, entry.fileSize(), entry.previewSize()));
             }
             return null;

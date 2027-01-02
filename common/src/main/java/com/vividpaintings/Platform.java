@@ -24,6 +24,11 @@ public interface Platform {
     void sendToServer(CustomPacketPayload payload);
 
     /**
+     * Check whether the server has the same version of this mod, called on the client while the player is in a world
+     */
+    boolean canSendToServer();
+
+    /**
      * Ask all other mods whether a player may interact with an entity, by firing the event of the mod loader for it
      */
     boolean allowsInteraction(ServerPlayer player, Entity entity);
@@ -35,9 +40,11 @@ public interface Platform {
 
     /**
      * Check the permission level of a player, used if no other mod decides about a permission
+     * <br>The host of a world has no level if cheats are disabled, but all files of the world belong to them anyway
      */
     static boolean hasLevel(ServerPlayer player, Permission permission) {
-        return player.server.getProfilePermissions(player.getGameProfile()) >= permission.level();
+        return player.server.isSingleplayerOwner(player.getGameProfile()) ||
+               player.server.getProfilePermissions(player.getGameProfile()) >= permission.level();
     }
 
     static Platform get() {

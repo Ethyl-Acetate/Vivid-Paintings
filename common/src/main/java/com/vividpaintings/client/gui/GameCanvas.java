@@ -28,11 +28,15 @@ public record GameCanvas(GuiGraphics graphics) implements Canvas {
     // Put behind a text that was shortened
     private static final String ELLIPSIS = "...";
 
+    // Longer lines in a tooltip are split
+    private static final int TOOLTIP_WIDTH = 220;
+
     /**
      * Translate a text
      */
     public static Component translate(Text text) {
-        MutableComponent component = text.translated() ? Component.translatable(text.value(), text.arguments().toArray()) : Component.literal(text.value());
+        Object[] arguments = text.arguments().stream().map(argument -> argument instanceof Text other ? translate(other) : argument).toArray();
+        MutableComponent component = text.translated() ? Component.translatable(text.value(), arguments) : Component.literal(text.value());
         // White is the default everywhere, and disabled buttons can only turn gray if there is no color
         return text.color() == Text.WHITE ? component : component.withColor(text.color() & 0xFFFFFF);
     }
@@ -77,7 +81,7 @@ public record GameCanvas(GuiGraphics graphics) implements Canvas {
 
     @Override
     public void tooltip(List<Text> lines, int x, int y) {
-        graphics.renderComponentTooltip(font(), lines.stream().map(GameCanvas::translate).toList(), x, y);
+        graphics.renderTooltip(font(), lines.stream().flatMap(line -> font().split(translate(line), TOOLTIP_WIDTH).stream()).toList(), x, y);
     }
 
     @Override

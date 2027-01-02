@@ -102,6 +102,17 @@ public final class DownloadManager {
     }
 
     /**
+     * Stop sending a file to a player, as they are not allowed to see it anymore
+     */
+    void cancel(UUID user, String file) {
+        Connection connection = connections.get(user);
+        if (connection != null) {
+            connection.previews.removeIf(transfer -> transfer.file.equals(file));
+            connection.originals.removeIf(transfer -> transfer.file.equals(file));
+        }
+    }
+
+    /**
      * Send as much as allowed to every player
      */
     void tick() {

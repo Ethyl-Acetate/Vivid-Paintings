@@ -97,6 +97,10 @@ public class GalleryMenu extends Menu {
 
         // 4. The bottom rows
         int y = height - 26;
+        if (loaded && content.moderator()) {
+            host.button(gridX, y - 24, quarter, Text.of("review_count", content.openCases()), () -> open(new ReviewMenu(painting)))
+                    .setHint(Text.of("review_hint"));
+        }
         host.button(width / 2 - 60, y - 24, 20, Text.literal("<"), () -> turn(-1)).setEnabled(loaded && content.page() > 0);
         host.button(width / 2 + 40, y - 24, 20, Text.literal(">"), () -> turn(1)).setEnabled(loaded && content.page() < content.pages() - 1);
         host.button(gridX, y, quarter, Text.of("upload"), () -> open(new UploadMenu(painting, content.limits())))
@@ -244,6 +248,10 @@ public class GalleryMenu extends Menu {
             int y = cellY(i);
             canvas.fill(x, y, x + cellWidth, y + cellHeight, i == hovered ? 0x80FFFFFF : 0x60000000);
             ImageView.drawEntry(canvas, entry, x + 2, y + 2, cellWidth - 4, cellHeight - 4);
+            if (entry.pending()) {
+                canvas.fill(x, y + cellHeight - 11, x + cellWidth, y + cellHeight, 0xC0000000);
+                canvas.shortText(Text.of("pending"), x + 3, y + cellHeight - 9, cellWidth - 6, Text.YELLOW);
+            }
 
             // All favorites have a star, others only while the mouse is over them
             boolean favorite = favorites.contains(entry.id());
@@ -279,6 +287,9 @@ public class GalleryMenu extends Menu {
         lines.add(Text.literal(entry.name()));
         lines.add(Text.of("owner", entry.ownerName()).colored(Text.GRAY));
         lines.add(Text.of("pixels", entry.artwork().width(), entry.artwork().height()).colored(Text.GRAY));
+        if (entry.pending()) {
+            lines.add(Text.of("pending_hint").colored(Text.YELLOW));
+        }
         if (!entry.tags().isEmpty()) {
             lines.add(Text.of("tags", String.join(", ", entry.tags())).colored(Text.GRAY));
         }

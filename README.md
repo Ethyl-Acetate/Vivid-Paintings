@@ -10,7 +10,7 @@ Minecraft 模组：上传自己的图片并挂在墙上。
   - 可以一次选择多张，依次上传，并显示每张的进度和失败原因。关闭界面后会在后台继续
   - 可以缩小尺寸或降低画质，并显示压缩后的文件大小。默认按原图上传
 - 画廊里左键使用图片，右键查看大图、编辑信息、隐藏或删除，点右上角的星星收藏。换成其他图片时使用它的默认尺寸，选择画上已有的图片时尺寸不变。详见[画廊](#画廊)。
-- 按 `I` 屏蔽正在看的画，可以在“控制”里改键。详见[屏蔽图片](#屏蔽图片)。
+- 按 `I` 屏蔽或举报正在看的画，可以在“控制”里改键。详见[屏蔽图片](#屏蔽图片)和[举报图片](#举报图片)。
 - “外观”里可以调整：
   - 大小（最大 16 格）和位置（每次 1/16 格，可以沿着墙一直移动）。放大后碰到旁边的画时会自动避让
   - 对齐方式：保持图片比例，或者用拉伸、填充、裁剪占满整数格
@@ -40,6 +40,10 @@ Windows 和 macOS 不需要安装任何东西，但 macOS 一次只能粘贴一�
 可以屏蔽某张图片、某位上传者的所有图片、所有不是自己上传的图片，或全部图片。只影响自己看到的画面。
 
 被屏蔽的画在墙上显示为空白画布，在画廊里只显示“已屏蔽”，图片也不会下载。屏蔽名单保存在 `config/vividpaintings_muted.json`，对所有服务器有效。
+
+### 举报图片
+
+看着画按 `I`，或在画廊里右键图片，再点“举报图片”并填写原因。管理员会在审核界面里看到举报。每人对同一张图片只保留最近一次举报。
 
 ### 合成
 
@@ -76,10 +80,29 @@ Windows 和 macOS 不需要安装任何东西，但 macOS 一次只能粘贴一�
 | `vividpaintings.upload` | 上传图片 | `uploadPermissionLevel` |
 | `vividpaintings.edit.own` | 修改自己挂的画 | `editOwnPermissionLevel` |
 | `vividpaintings.edit.others` | 修改别人挂的画，以及没有所有者的画 | `editOthersPermissionLevel` |
-| `vividpaintings.delete.others` | 删除别人上传的图片，自己的总能删除 | `deleteOthersPermissionLevel` |
-| `vividpaintings.moderate` | 查看、隐藏和显示别人的图片，编辑它们的信息 | `moderatorPermissionLevel` |
+| `vividpaintings.delete.others` | 删除别人上传的图片，彻底删除和封禁图片，自己的总能删除 | `deleteOthersPermissionLevel` |
+| `vividpaintings.moderate` | 审核图片和处理举报，查看、隐藏和显示别人的图片，编辑它们的信息 | `moderatorPermissionLevel` |
+| `vividpaintings.configure` | 修改服务器的配置 | `configurePermissionLevel` |
 
-安装 LuckPerms 等权限模组后由它管理，它没有设置的权限仍按 OP 等级判断。能否破坏画由领地模组决定。
+安装 LuckPerms 等权限模组后由它管理，它没有设置的权限仍按 OP 等级判断。单人游戏和局域网世界的房主总是拥有全部权限，不需要开启作弊。能否破坏画由领地模组决定。
+
+## 管理图片
+
+在画廊里点“审核”，或输入 `/vividpaintings review`，打开审核界面。它有三页：
+
+- **待审核**：开启 `server.reviewUploads` 后，新上传的图片只有上传者和管理员能看到，墙上的画对其他人显示为空白，通过后立即显示。界面里同时显示原图和预览图，原图加载完才能通过，防止用假的预览图蒙混过关。拥有审核权限的玩家上传的图片不需要审核。
+- **被举报**：显示举报者和原因，可以保留图片，或删除它。
+- **已封禁**：可以解除封禁。
+
+删除有三种：
+
+| 操作 | 效果 |
+| --- | --- |
+| 删除 | 只删除这一条记录，其他人也上传过的同一张图仍会显示 |
+| 彻底删除 | 删除这张图的所有记录和文件，所有使用它的画变为空白 |
+| 封禁 | 彻底删除，并禁止再次上传完全相同的文件。修改过的图片是不同的文件，不受影响 |
+
+服务器日志会记录每次上传、审核、举报、删除、封禁和修改配置的操作者，以及上传者的 UUID 和图片的哈希。
 
 ## 画质
 
@@ -95,10 +118,18 @@ Windows 和 macOS 不需要安装任何东西，但 macOS 一次只能粘贴一�
 
 ## 配置
 
-`config/vividpaintings.json`，修改后重启游戏生效。
+在游戏里修改后立即生效，不需要重启：
+
+- NeoForge：模组列表里选中本模组，点“配置”
+- Fabric：安装 [Mod Menu](https://modrinth.com/mod/modmenu) 后在模组列表里打开，没有安装时输入 `/vividpaintings_client config`
+- 安装了 [Configured](https://github.com/MrCrayfish/Configured) 时，改为打开它的界面
+- 服务器的配置需要 `vividpaintings.configure` 权限，也可以用[指令](#指令)修改
+
+配置保存在 `config/vividpaintings.json`。直接编辑这个文件后，需要重启游戏或服务器才会生效。
 
 | 选项 | 默认值 | 说明 |
 | --- | --- | --- |
+| `server.reviewUploads` | false | 新上传的图片是否要先由管理员审核 |
 | `server.maxImageSide` | 8192 | 图片最大边长（像素） |
 | `server.maxMegapixels` | 50 | 图片总像素上限（宽 × 高，单位百万） |
 | `server.maxFileMegabytes` | 64 | 单个文件上限，像素少的图片上限更低 |
@@ -108,8 +139,9 @@ Windows 和 macOS 不需要安装任何东西，但 macOS 一次只能粘贴一�
 | `server.uploadPermissionLevel` | 0 | 上传所需的权限等级，0 表示所有人 |
 | `server.editOwnPermissionLevel` | 0 | 修改自己的画所需的权限等级 |
 | `server.editOthersPermissionLevel` | 2 | 修改别人的画所需的权限等级 |
-| `server.deleteOthersPermissionLevel` | 2 | 删除别人的图片所需的权限等级 |
-| `server.moderatorPermissionLevel` | 2 | 查看、隐藏别人的图片和编辑它们的信息所需的权限等级 |
+| `server.deleteOthersPermissionLevel` | 2 | 删除别人的图片，以及彻底删除和封禁所需的权限等级 |
+| `server.moderatorPermissionLevel` | 2 | 审核、处理举报，查看、隐藏别人的图片和编辑它们的信息所需的权限等级 |
+| `server.configurePermissionLevel` | 2 | 修改服务器配置所需的权限等级 |
 | `server.megabytesPerSecondPerPlayer` | 4 | 每位玩家的下载限速 |
 | `server.megabytesPerSecondTotal` | 20 | 服务器总下载限速 |
 | `server.maxAvoidBlocks` | 2 | 调整尺寸时，画最多移动几格来避让旁边的画（0～8） |
@@ -118,7 +150,27 @@ Windows 和 macOS 不需要安装任何东西，但 macOS 一次只能粘贴一�
 | `client.tileUploadsPerFrame` | 4 | 每帧最多上传多少小块 |
 | `client.smoothCloseUp` | false | 贴近看时是否平滑像素，每幅画可以在“外观”里单独设置 |
 
-图片保存在 `<存档>/vividpaintings/`，没有任何记录引用的文件会自动删除。每位玩家的收藏和最近使用保存在其中的 `players` 文件夹。客户端缓存在 `<游戏目录>/vividpaintings_cache/`，按服务器分开存放，可以随时删除。
+图片保存在 `<存档>/vividpaintings/`，没有任何记录引用的文件会自动删除。每位玩家的收藏和最近使用保存在其中的 `players` 文件夹，举报和封禁名单保存在 `reports.json` 和 `banned.json`。客户端缓存在 `<游戏目录>/vividpaintings_cache/`，按服务器分开存放，可以随时删除。
+
+## 指令
+
+只能看到和使用自己有权限的指令，输入时会提示可选的内容。除 `review` 外都可以在服务器控制台使用。
+
+| 指令 | 效果 |
+| --- | --- |
+| `/vividpaintings review` | 打开审核界面 |
+| `/vividpaintings search <文字>` | 按名称或玩家搜索图片，列出它们的哈希 |
+| `/vividpaintings delete <哈希>` | 彻底删除图片 |
+| `/vividpaintings ban <哈希>` | 彻底删除并封禁图片 |
+| `/vividpaintings unban <哈希>` | 解除封禁 |
+| `/vividpaintings delete_player <玩家或 UUID> confirm` | 删除某个玩家上传的所有图片，不加 `confirm` 时只显示数量 |
+| `/vividpaintings cleanup` | 立即删除服务器上没有用到的文件 |
+| `/vividpaintings config [选项] [值]` | 查看或修改服务器的配置，值为 `default` 时恢复默认 |
+| `/vividpaintings permission [权限] [等级]` | 查看或修改各项权限需要的等级 |
+| `/vividpaintings_client config [选项] [值]` | 查看或修改自己的配置，不加选项时打开配置界面 |
+| `/vividpaintings_client clear_cache` | 清理自己电脑上的图片缓存 |
+
+哈希只需要输入开头的至少 6 位。选项的名称不带 `server.` 或 `client.`。
 
 ## 开发
 
@@ -139,7 +191,9 @@ gradlew :forge-1.16.5:runSelftest -PoldVersions
 gradlew :forge-1.7.10:runObfClient -PoldVersions -Pselftest   # 用打包好的 jar 在真正的 1.7.10 里检查
 ```
 
-设置环境变量 `SELFTEST_ONLY=look` 后，1.21.1 的 `runSelftest` 只检查外观、样式界面和实体查找性能，大约一分半钟；设置为 `move` 时只检查移动画，`items` 只检查物品、魔杖和编辑权限，`wall` 只检查同时显示 50 张大图和重新进入世界，`gallery` 只检查批量上传、画廊和屏蔽，`search` 只测实体查找性能。
+设置环境变量 `SELFTEST_ONLY=look` 后，1.21.1 的 `runSelftest` 只检查外观、样式界面和实体查找性能，大约一分半钟；设置为 `move` 时只检查移动画，`items` 只检查物品、魔杖和编辑权限，`wall` 只检查同时显示 50 张大图和重新进入世界，`gallery` 只检查批量上传、画廊和屏蔽，`moderation` 只检查审核、举报、封禁、配置界面和指令，`search` 只测实体查找性能。
+
+默认不安装 Mod Menu 和 Configured。加上 `-PconfigMods` 后，开发时的游戏会带上它们，配合 `SELFTEST_ONLY=config` 可以检查从模组列表打开配置。它们不会打包进模组。
 
 `runSelftest` 从 `fabric/runs/selftest/images` 读取测试图片，截图写到 `<加载器>/runs/selftest/output`。
 

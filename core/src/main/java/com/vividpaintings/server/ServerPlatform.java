@@ -24,6 +24,12 @@ public interface ServerPlatform {
     Collection<? extends User> users();
 
     /**
+     * Has to do what depends on the settings, such as telling players which commands they can use now
+     */
+    default void settingsChanged() {
+    }
+
+    /**
      * Get the current time, only the difference between two calls has a meaning
      */
     default long nanoTime() {

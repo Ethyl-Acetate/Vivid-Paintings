@@ -6,9 +6,11 @@ import com.vividpaintings.data.Type;
 import com.vividpaintings.image.Hash;
 import com.vividpaintings.image.ImageLimits;
 import com.vividpaintings.painting.Artwork;
+import com.vividpaintings.painting.BannedImage;
 import com.vividpaintings.painting.GalleryEntry;
 import com.vividpaintings.painting.GallerySearch;
 import com.vividpaintings.painting.GridPos;
+import com.vividpaintings.painting.ImageReport;
 import com.vividpaintings.painting.PaintingStyle;
 
 import java.util.List;
@@ -40,6 +42,22 @@ public final class Packets {
     private static final Type<Integer> ENTITY = Type.integer(Integer.MIN_VALUE, Integer.MAX_VALUE);
 
     private Packets() {
+    }
+
+    /**
+     * The value of a setting as a text, see `ConfigOption`
+     */
+    public record Setting(String name, String value) {
+        // The maximum length of a name or a value
+        private static final int MAX_LENGTH = 64;
+
+        // The maximum number of settings in a packet
+        private static final int MAX_COUNT = 100;
+
+        private static final Type<List<Setting>> LIST = Type.list(Schema.<Setting>builder()
+                .require("name", Type.name(MAX_LENGTH), Setting::name)
+                .require("value", Type.name(MAX_LENGTH), Setting::value)
+                .build(v -> new Setting(v.next(), v.next())), MAX_COUNT);
     }
 
     // ---------- To the server ----------
@@ -123,7 +141,11 @@ public final class Packets {
         public enum Action {
             HIDE,
             SHOW,
-            DELETE
+            DELETE,
+            APPROVE, // Let everyone see a picture that waits for a review
+            DISMISS, // Keep the picture and forget all reports about it
+            PURGE, // Also delete the pictures of other players with the same image
+            BAN // Like `PURGE`, and nobody can upload the image again
         }
     }
 
@@ -150,6 +172,56 @@ public final class Packets {
                 .require("entry", Type.uuid(), Favorite::entry)
                 .require("favorite", Type.bool(), Favorite::favorite)
                 .build(v -> new Favorite(v.next(), v.next()));
+    }
+
+    /**
+     * Tells the moderators that there is something wrong with a picture, the answer is `ReportResult`
+     * @param entry  The gallery entry, empty to report the image of a painting
+     * @param entity The painting, only used without an entry
+     */
+    public record Report(Optional<UUID> entry, int entity, String reason) implements Packet {
+        static final Schema<Report> SCHEMA = Schema.<Report>builder()
+                .require("entry", Type.optional(Type.uuid()), Report::entry)
+                .require("entity", ENTITY, Report::entity)
+                .require("reason", Type.name(ImageReport.MAX_REASON), Report::reason)
+                .build(v -> new Report(v.next(), v.next(), v.next()));
+    }
+
+    /**
+     * Requests one page of the review menu, only moderators get an answer
+     */
+    public record ReviewRequest(ReviewPage.Tab tab, int page) implements Packet {
+        static final Schema<ReviewRequest> SCHEMA = Schema.<ReviewRequest>builder()
+                .require("tab", Type.choice(ReviewPage.Tab.class), ReviewRequest::tab)
+                .require("page", POSITIVE, ReviewRequest::page)
+                .build(v -> new ReviewRequest(v.next(), v.next()));
+    }
+
+    /**
+     * Allows everyone to upload a banned image again
+     * @param hash The hash of the original file
+     */
+    public record Unban(String hash) implements Packet {
+        static final Schema<Unban> SCHEMA = Schema.<Unban>builder()
+                .require("hash", FILE, Unban::hash)
+                .build(v -> new Unban(v.next()));
+    }
+
+    /**
+     * Requests the settings of the server. From then on the server also tells about every change
+     */
+    public record ConfigRequest() implements Packet {
+        static final Schema<ConfigRequest> SCHEMA = Schema.<ConfigRequest>builder().build(v -> new ConfigRequest());
+    }
+
+    /**
+     * Changes settings of the server
+     * @param values Only the settings that have to change
+     */
+    public record ConfigChange(List<Setting> values) implements Packet {
+        static final Schema<ConfigChange> SCHEMA = Schema.<ConfigChange>builder()
+                .require("values", Setting.LIST, ConfigChange::values)
+                .build(v -> new ConfigChange(v.next()));
     }
 
     /**
@@ -231,6 +303,15 @@ public final class Packets {
     }
 
     /**
+     * Tells that the player is allowed to see a file from now on
+     */
+    public record FileAvailable(String file) implements Packet {
+        static final Schema<FileAvailable> SCHEMA = Schema.<FileAvailable>builder()
+                .require("file", FILE, FileAvailable::file)
+                .build(v -> new FileAvailable(v.next()));
+    }
+
+    /**
      * Tells how a painting looks after a player tried to change it.
      * The position can be different, and everything stays as it was if there is not enough space
      * @param id    The number of the change
@@ -260,9 +341,11 @@ public final class Packets {
      * @param tags      Tags of all pictures the player can see, the most common ones first
      * @param moderator Whether the player can change, hide and show the images of others
      * @param canDelete Whether the player can delete the images of others
+     * @param openCases The number of pictures that wait for a moderator, always 0 for other players
      */
     public record GalleryPage(List<GalleryEntry> entries, List<UUID> favorites, List<String> tags, int page, int pages,
-                              boolean canUpload, boolean moderator, boolean canDelete, ImageLimits limits) implements Packet {
+                              boolean canUpload, boolean moderator, boolean canDelete, int openCases,
+                              ImageLimits limits) implements Packet {
         // Entries on one page
         public static final int SIZE = 18;
 
@@ -284,7 +367,73 @@ public final class Packets {
                 .require("canUpload", Type.bool(), GalleryPage::canUpload)
                 .require("moderator", Type.bool(), GalleryPage::moderator)
                 .require("canDelete", Type.bool(), GalleryPage::canDelete)
+                .require("openCases", POSITIVE, GalleryPage::openCases)
                 .require("limits", LIMITS, GalleryPage::limits)
-                .build(v -> new GalleryPage(v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next()));
+                .build(v -> new GalleryPage(v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next()));
+    }
+
+    /**
+     * Answers a report
+     * @param error The name of the reason why it was not accepted, empty if it was
+     */
+    public record ReportResult(String error) implements Packet {
+        static final Schema<ReportResult> SCHEMA = Schema.<ReportResult>builder()
+                .require("error", Type.name(MAX_ERROR), ReportResult::error)
+                .build(v -> new ReportResult(v.next()));
+    }
+
+    /**
+     * One page of the review menu, either a single picture or a part of the list of banned images
+     * @param pending   The number of all pictures that wait for a review
+     * @param reported  The number of all pictures with reports
+     * @param canDelete Whether the player can delete and ban the images of others
+     * @param entry     The picture on this page, empty if there is none
+     * @param reports   All reports about this picture
+     * @param banned    The banned images on this page
+     */
+    public record ReviewPage(Tab tab, int page, int pages, int pending, int reported, boolean canDelete, Optional<GalleryEntry> entry,
+                             List<ImageReport> reports, List<BannedImage> banned) implements Packet {
+        // Banned images on one page
+        public static final int BANNED_SIZE = 6;
+
+        // The maximum number of reports that are sent, the server never stores more about a single picture
+        private static final int MAX_REPORTS = 100;
+
+        static final Schema<ReviewPage> SCHEMA = Schema.<ReviewPage>builder()
+                .require("tab", Type.choice(Tab.class), ReviewPage::tab)
+                .require("page", POSITIVE, ReviewPage::page)
+                .require("pages", POSITIVE, ReviewPage::pages)
+                .require("pending", POSITIVE, ReviewPage::pending)
+                .require("reported", POSITIVE, ReviewPage::reported)
+                .require("canDelete", Type.bool(), ReviewPage::canDelete)
+                .require("entry", Type.optional(GalleryEntry.SCHEMA), ReviewPage::entry)
+                .require("reports", Type.list(ImageReport.SCHEMA, MAX_REPORTS), ReviewPage::reports)
+                .require("banned", Type.list(BannedImage.SCHEMA, BANNED_SIZE), ReviewPage::banned)
+                .build(v -> new ReviewPage(v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next(), v.next()));
+
+        public enum Tab {
+            PENDING,
+            REPORTED,
+            BANNED
+        }
+    }
+
+    /**
+     * Opens the review menu
+     */
+    public record OpenReview() implements Packet {
+        static final Schema<OpenReview> SCHEMA = Schema.<OpenReview>builder().build(v -> new OpenReview());
+    }
+
+    /**
+     * The settings of the server
+     * @param allowed Whether the player can change them
+     * @param values  Empty if the player is not allowed to change them
+     */
+    public record ServerConfig(boolean allowed, List<Setting> values) implements Packet {
+        static final Schema<ServerConfig> SCHEMA = Schema.<ServerConfig>builder()
+                .require("allowed", Type.bool(), ServerConfig::allowed)
+                .require("values", Setting.LIST, ServerConfig::values)
+                .build(v -> new ServerConfig(v.next(), v.next()));
     }
 }

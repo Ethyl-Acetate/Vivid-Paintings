@@ -24,8 +24,10 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 public final class UploadManager {
     private static final long MEGABYTE = 1024 * 1024;
@@ -203,6 +205,7 @@ public final class UploadManager {
 
         // 1. Is the image valid? The menu of the player already checks the limits and explains them
         if (!owner.canUpload(user)) return "no_permission";
+        if (owner.moderation().isBanned(artwork)) return "banned";
         if (artwork.isBlank() || start.fileSize() < 1 || start.fileSize() > limits.maxFileSize()) return "invalid";
         if (!limits.allows(artwork.width(), artwork.height())) return "invalid";
         if (start.fileSize() > ImageLimits.maxFileSize(artwork.width(), artwork.height())) return "invalid";
@@ -359,21 +362,38 @@ public final class UploadManager {
     }
 
     /**
+     * Get the hashes of all files that belong to uploads in progress
+     */
+    Set<String> files() {
+        return uploads.values().stream().flatMap(upload -> upload.start.artwork().files().stream()).collect(Collectors.toSet());
+    }
+
+    /**
      * A helper function to add a finished upload to the gallery
      */
     private void finish(Upload upload) {
         // The player might have left or started another upload in the meantime
         if (upload.cancelled) return;
+        // A moderator could have banned it while it was arriving
+        if (owner.moderation().isBanned(upload.start.artwork())) {
+            abort(upload, "banned");
+            return;
+        }
 
         User user = upload.user;
         Packets.UploadStart start = upload.start;
         uploads.remove(user.id());
+        // Moderators would only have to approve their own pictures
+        boolean pending = Config.server().reviewUploads && !Moderation.isModerator(user);
         GalleryEntry entry = new GalleryEntry(UUID.randomUUID(), start.artwork(), start.name().isEmpty() ? "?" : start.name(),
-                user.id(), Names.clean(user.name(), Names.MAX_PLAYER), start.hidden(), start.width(), start.height(),
+                user.id(), Names.clean(user.name(), Names.MAX_PLAYER), start.hidden(), pending, start.width(), start.height(),
                 Collections.emptyList(), System.currentTimeMillis(), start.fileSize(), start.previewSize());
         gallery.put(entry);
         user.send(Protocol.encode(new Packets.UploadResult(start.id(), Optional.of(entry), "")));
-        VividPaintings.LOGGER.info("{} uploaded '{}' ({}x{})", entry.ownerName(), entry.name(), entry.artwork().width(), entry.artwork().height());
+        Operator.of(user).log("uploaded", entry);
+        if (pending) {
+            owner.moderation().addedPending(user);
+        }
     }
 
     private void abort(Upload upload, String error) {

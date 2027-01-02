@@ -13,6 +13,12 @@ import java.util.UUID;
  * All methods of the client side are called on the main thread, unless something else is mentioned
  */
 public interface ClientPlatform {
+    enum Connection {
+        NONE, // The player is not in a world
+        UNSUPPORTED, // The server does not have this mod, or another version of it
+        CONNECTED
+    }
+
     /**
      * Get the folder of the game
      */
@@ -36,6 +42,11 @@ public interface ClientPlatform {
     void afterFrame(Runnable task);
 
     void send(byte[] packet);
+
+    /**
+     * Find out whether there is a server that understands our packets
+     */
+    Connection connection();
 
     /**
      * Create an empty texture with a second level that has half the size
